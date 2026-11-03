@@ -3,6 +3,9 @@ package dev.echo.desktop
 import java.io.Closeable
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.AtomicMoveNotSupportedException
@@ -243,7 +246,7 @@ class DesktopUpdater internal constructor(
 
     private suspend fun <T> request(url: String, block: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { activeCall?.cancel() }
-        fun enqueue(address: String, redirects: Int) {
+        fun enqueue(address: String, redirects: Int, attempt: Int = 0) {
             try {
                 val parsed = address.toHttpUrl()
                 require(parsed.isHttps && parsed.host in UPDATE_HOSTS && parsed.username.isEmpty() && parsed.password.isEmpty() && parsed.port == 443 && parsed.fragment == null) { "Update redirected outside trusted GitHub hosts" }
@@ -252,7 +255,18 @@ class DesktopUpdater internal constructor(
                 activeCall = call
                 if (!continuation.isActive || cancelRequested) { call.cancel(); throw IOException("Update request cancelled") }
                 call.enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) { if (continuation.isActive) continuation.resumeWith(Result.failure(IOException("Could not reach GitHub"))) }
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (!continuation.isActive) return
+                        if (!cancelRequested && attempt == 0 &&
+                            (e is SocketException || e is SocketTimeoutException || e is UnknownHostException)) {
+                            enqueue(address, redirects, attempt + 1)
+                        } else if (cancelRequested) {
+                            continuation.resumeWith(Result.failure(IOException("Update request cancelled")))
+                        } else {
+                            continuation.resumeWith(Result.failure(IOException(
+                                "GitHub connection failed. Check your internet connection, VPN, or firewall, then try again.")))
+                        }
+                    }
                     override fun onResponse(call: Call, response: Response) {
                         try {
                             response.use {
