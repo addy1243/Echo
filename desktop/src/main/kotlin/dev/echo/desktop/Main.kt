@@ -355,6 +355,18 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                             if (page == "Search" && query.isNotBlank()) search()
                         }, label = { Text("Playlists") })
                     }
+                    if (page == "Search") {
+                        Text("Spotify title search opens outside Echo. Choose a public playlist, copy its link, then preview it here.",
+                            color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            OutlinedButton(enabled = query.isNotBlank(), onClick = {
+                                val encoded = java.net.URLEncoder.encode(query.trim(), Charsets.UTF_8).replace("+", "%20")
+                                runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI("https://open.spotify.com/search/$encoded/playlists")) }
+                                    .onFailure { notice = "Spotify search could not be opened in your browser." }
+                            }) { Text("Search Spotify playlists") }
+                            OutlinedButton(onClick = { importInitialLink = ""; showImport = true }) { Text("Paste/import playlist link") }
+                        }
+                    }
                     Spacer(Modifier.height(26.dp))
                     if (page == "Downloads") {
                         DesktopDownloadsPanel(offline, onPlay = { track -> play(listOf(track), 0) }, modifier = Modifier.weight(1f))

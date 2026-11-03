@@ -3,6 +3,7 @@
 package dev.echo.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -324,10 +325,11 @@ fun EchoApp(vm: EchoViewModel) {
     var youtubeMode by rememberSaveable { mutableIntStateOf(0) }
     var importLink by remember { mutableStateOf<String?>(null) }
     val history by vm.settings.searchHistory.collectAsStateWithLifecycle(emptyList())
+    val context = LocalContext.current
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { SectionTitle("Find your next favorite") }
         item { OutlinedTextField(query, { query = it }, label = { Text("Songs, artists, albums or playlist titles") }, leadingIcon = { Icon(Icons.Default.Search, null) }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Library", "Licensed audio", "YouTube").forEachIndexed { index, label -> FilterChip(source == index, { source = index }, label = { Text(label) }, modifier = Modifier.testTag("search-source-$index")) } } }
+        item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { itemsIndexed(listOf("Library", "Licensed audio", "YouTube", "Spotify playlists")) { index, label -> FilterChip(source == index, { source = index }, label = { Text(label) }, modifier = Modifier.testTag("search-source-$index")) } } }
         if (vm.isSearching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (source == 0) {
             val filtered = if (query.isBlank()) emptyList() else tracks.filter { "${it.title} ${it.artist} ${it.album}".contains(query, true) }
@@ -339,7 +341,7 @@ fun EchoApp(vm: EchoViewModel) {
             item { Button(enabled = query.isNotBlank(), onClick = { vm.searchOnline(query) }) { Text("Search licensed audio") } }
             if (vm.searchedQuery.isNotBlank()) item { Text("Results for “${vm.searchedQuery}”", style = MaterialTheme.typography.bodySmall) }
             items(vm.onlineResults, key = { it.id }) { TrackRow(it, vm, playlists, favorites) { vm.playSelected(it) } }
-        } else {
+        } else if (source == 2) {
             item { Text("Find music on YouTube and play it in Echo. No API key needed. Some recordings may be unavailable.", style = MaterialTheme.typography.bodySmall) }
             item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(youtubeMode == 0, { youtubeMode = 0; if (query.isNotBlank()) vm.searchYouTube(query) }, label = { Text("Songs") })
@@ -359,6 +361,18 @@ fun EchoApp(vm: EchoViewModel) {
                     }, trailingContent = { Text("Preview") }, modifier = Modifier.clickable { importLink = result.url })
                 }
             }
+        } else {
+            item { Text("Spotify title search opens outside Echo. Choose a public playlist, copy its link, then preview it here.", style = MaterialTheme.typography.bodySmall) }
+            item { Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = query.isNotBlank(), onClick = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/${Uri.encode(query.trim())}/playlists")))
+                    } catch (_: ActivityNotFoundException) {
+                        vm.message = "No app can open Spotify links."
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Search Spotify playlists") }
+                OutlinedButton(onClick = { importLink = "" }, modifier = Modifier.fillMaxWidth()) { Text("Paste/import playlist link") }
+            } }
         }
     }
     importLink?.let { link -> PublicPlaylistDialog(vm, initialLink = link, close = { importLink = null }, imported = { importLink = null }) }
