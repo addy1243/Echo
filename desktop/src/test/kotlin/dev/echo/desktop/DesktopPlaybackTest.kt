@@ -4,6 +4,17 @@ import dev.echo.core.PlayableSource
 import dev.echo.core.Track
 import dev.echo.core.connected.RepeatModeV2
 import java.nio.file.Files
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,6 +38,36 @@ class DesktopPlaybackTest {
         assertFalse(desktopPlaybackIsActive(state.copy(retrying = false)))
     }
 
+    @Test fun pausedNativeQueueReloadsOnlyWhenItsPlayerWasReleased() {
+        val state = DesktopPlaybackState(queue = listOf(song("aaaaaaaaaaa")), index = 0, positionMs = 12_345)
+        assertTrue(desktopPlaybackNeedsReload(state, playerAvailable = false))
+        assertFalse(desktopPlaybackNeedsReload(state, playerAvailable = true))
+        assertFalse(desktopPlaybackNeedsReload(state.copy(playing = true), playerAvailable = false))
+        assertFalse(desktopPlaybackNeedsReload(state.copy(loading = true), playerAvailable = false))
+        assertFalse(desktopPlaybackNeedsReload(state.copy(error = "Playback failed"), playerAvailable = false))
+        assertFalse(desktopPlaybackNeedsReload(state.copy(positionMs = 90_000, durationMs = 90_000), playerAvailable = false))
+        assertFalse(desktopPlaybackNeedsReload(DesktopPlaybackState(), playerAvailable = false))
+    }
+
+    @Test fun stageTransitionPausePreservesQueuePositionAndOccurrenceWhileInvalidatingLoading() {
+        val track = song("aaaaaaaaaaa")
+        val state = DesktopPlaybackState(queue = listOf(track, track), index = 1, positionMs = 12_345,
+            occurrence = 7, queueRevision = 4, transportRevision = 9, playing = true, loading = true, retrying = true)
+        val paused = pausedForStageTransition(state)
+        assertEquals(state.queue, paused.queue)
+        assertEquals(state.index, paused.index)
+        assertEquals(state.positionMs, paused.positionMs)
+        assertEquals(state.occurrence, paused.occurrence)
+        assertEquals(state.queueRevision, paused.queueRevision)
+        assertEquals(10L, paused.transportRevision)
+        assertFalse(paused.playing)
+        assertFalse(paused.loading)
+        assertFalse(paused.retrying)
+        assertTrue(desktopPlaybackHasPlayIntent(state, wantsPlaying = false))
+        assertFalse(desktopPlaybackHasPlayIntent(state.copy(playing = false, retrying = false), wantsPlaying = false))
+        assertTrue(desktopPlaybackHasPlayIntent(state.copy(playing = false, retrying = false), wantsPlaying = true))
+    }
+
     @Test fun abandonedRetryClearsOnlyItsCapturedOccurrence() {
         val track = song("aaaaaaaaaaa")
         val state = DesktopPlaybackState(queue = listOf(track), index = 0, positionMs = 12_345,
@@ -42,6 +83,14 @@ class DesktopPlaybackTest {
         assertTrue(desktopPlaybackRetryIsCurrent(5, 5))
     }
 
+    @Test fun defaultRetryPolicyPreservesRetriesAndOptInBoundsThem() {
+        assertTrue(shouldRetryDesktopPlayback(bounded = false, nextAttempt = 1, responseCode = null))
+        assertTrue(shouldRetryDesktopPlayback(bounded = false, nextAttempt = DESKTOP_PLAYBACK_MAX_RETRIES + 1, responseCode = null))
+        assertTrue(shouldRetryDesktopPlayback(bounded = true, nextAttempt = DESKTOP_PLAYBACK_MAX_RETRIES, responseCode = null))
+        assertFalse(shouldRetryDesktopPlayback(bounded = true, nextAttempt = DESKTOP_PLAYBACK_MAX_RETRIES + 1, responseCode = null))
+        assertFalse(shouldRetryDesktopPlayback(bounded = false, nextAttempt = 1, responseCode = 429))
+    }
+
     @Test fun playNextPreservesCurrentPositionDuplicatesAndWrappedUpcoming() {
         val a = song("aaaaaaaaaaa"); val b = song("bbbbbbbbbbb"); val c = song("ccccccccccc")
         val state = DesktopPlaybackState(listOf(a, b, a), index = 1, repeatMode = DesktopRepeatMode.ALL,
@@ -52,6 +101,70 @@ class DesktopPlaybackTest {
         assertEquals(9L, changed.occurrence)
         assertEquals(3L, changed.queueRevision)
         assertEquals(listOf(b, a, a, c, c), appendedDesktopQueue(state, listOf(c, c), next = false)!!.queue)
+    }
+
+    @Test fun stagePreparationWindowKeepsActualDuplicateOrderAndRepeatAllWrap() {
+        val a = song("aaaaaaaaaaa"); val b = song("bbbbbbbbbbb"); val c = song("ccccccccccc")
+        val d = song("ddddddddddd"); val e = song("eeeeeeeeeee")
+        val five = DesktopPlaybackState(queue = listOf(a, b, c, d, e), index = 2, repeatMode = DesktopRepeatMode.ALL)
+        assertEquals(listOf(b, a, c, d, e), stagePreparationWindow(five))
+        assertEquals(listOf(d, e, c, b, a), stagePreparationPriority(five))
+        val duplicates = DesktopPlaybackState(queue = listOf(a, a, b), index = 1)
+        assertEquals(listOf(a, a, b), stagePreparationWindow(duplicates))
+        val wrapped = DesktopPlaybackState(queue = listOf(a, b, c), index = 2, repeatMode = DesktopRepeatMode.ALL)
+        assertEquals(listOf(b, a, c, a, b), stagePreparationWindow(wrapped))
+        val noWrap = wrapped.copy(repeatMode = DesktopRepeatMode.OFF)
+        assertEquals(listOf(b, a, c), stagePreparationWindow(noWrap))
+        val repeatOne = DesktopPlaybackState(queue = listOf(a, b, c), index = 1, repeatMode = DesktopRepeatMode.ONE)
+        assertEquals(listOf(a, b, c), stagePreparationWindow(repeatOne))
+    }
+
+    @Test fun stagePreparationFenceRejectsQueueSkipSeekAndTransportChanges() {
+        val a = song("aaaaaaaaaaa"); val b = song("bbbbbbbbbbb")
+        val original = DesktopPlaybackState(queue = listOf(a, b, a), index = 0, occurrence = 7,
+            queueRevision = 4, transportRevision = 9)
+        val fence = stagePreparationFence(original, targetEnabled = true, wantsPlaying = true)
+        assertTrue(stagePreparationFenceIsCurrent(fence, original.copy(positionMs = 500)))
+        assertFalse(stagePreparationFenceIsCurrent(fence, original, targetEnabled = false, wantsPlaying = true))
+        assertFalse(stagePreparationFenceIsCurrent(fence, original, targetEnabled = true, wantsPlaying = false))
+        assertFalse(stagePreparationFenceIsCurrent(fence, original, targetEnabled = true, wantsPlaying = true, offlineOnly = true))
+        assertFalse(stagePreparationFenceIsCurrent(fence, original.copy(queueRevision = 5)))
+        assertFalse(stagePreparationFenceIsCurrent(fence, original.copy(index = 1, occurrence = 8)))
+        assertFalse(stagePreparationFenceIsCurrent(fence, original.copy(transportRevision = 10)))
+        assertFalse(stagePreparationFenceIsCurrent(fence, original.copy(queue = listOf(b, a, a))))
+    }
+
+    @Test fun stagePreparationFlowStartsAfterForegroundAndRestartsAcrossBuffering() = runBlocking {
+        val initial = DesktopPlaybackState(queue = listOf(song("aaaaaaaaaaa")), index = 0, loading = true,
+            occurrence = 1, queueRevision = 1)
+        val playback = MutableStateFlow(initial)
+        val starts = mutableListOf<StagePreparationFlowKey>()
+        val firstStarted = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val firstCanceled = CompletableDeferred<Unit>()
+        var canceled = 0
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            playback.distinctUntilChangedBy { stagePreparationFlowKey(it, 0, true, true, false, false) }
+                .collectLatest { state ->
+                    if (shouldPrepareStageMedia(state, targetEnabled = true, wantsPlaying = true,
+                            offlineOnly = false, connectedGroup = false)) {
+                        starts += stagePreparationFlowKey(state, 0, true, true, false, false)
+                        if (starts.size == 1) firstStarted.complete(Unit)
+                        if (starts.size == 2) secondStarted.complete(Unit)
+                        try { awaitCancellation() } finally { canceled++; firstCanceled.complete(Unit) }
+                    }
+                }
+        }
+        playback.value = initial.copy(loading = false, playing = true)
+        withTimeout(1_000) { firstStarted.await() }
+        assertEquals("loading alone must not start speculation", 1, starts.size)
+        playback.value = initial.copy(playing = false, loading = false)
+        withTimeout(1_000) { firstCanceled.await() }
+        assertEquals("buffering must cancel active preparation", 1, canceled)
+        playback.value = initial.copy(loading = false, playing = true)
+        withTimeout(1_000) { secondStarted.await() }
+        assertEquals("playback resuming after buffering must restart preparation", 2, starts.size)
+        collector.cancelAndJoin()
     }
     @Test fun validatesNativeAudioTrustBoundary() {
         assertTrue(validDesktopYouTubeSource(PlayableSource("https://r1.googlevideo.com/videoplayback", mapOf("User-Agent" to "Echo"))))

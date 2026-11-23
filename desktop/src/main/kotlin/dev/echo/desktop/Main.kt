@@ -165,13 +165,15 @@ internal fun launchDesktop(stagingMode: Boolean) = application {
     } }
     val store = startup.getOrNull()
     val provider = remember { YouTubeProvider() }
+    val stageMediaCache = remember(stagingMode, provider) { if (stagingMode) DesktopStageMediaCache(provider) else null }
     val offline = remember(dataDirectory) { DesktopOfflineRepository(provider, dataDirectory.resolve("offline-audio")) }
     val player = remember { store?.let { DesktopPlayback(provider, offline,
         recoveryFile = it.file.resolveSibling("playback-v2-recovery.json").toFile(),
-        findLocalTrack = { key -> it.snapshot().tracks.firstOrNull { track -> safeEngineRecordingId(track) == key } }) { track, event, listened ->
+        findLocalTrack = { key -> it.snapshot().tracks.firstOrNull { track -> safeEngineRecordingId(track) == key } },
+        boundTransientPlaybackRetries = stagingMode, stageMediaCache = stageMediaCache) { track, event, listened ->
         it.recordHistory(track, event, listened, track.durationMs)
     } } }
-    val quit = { player?.close(); offline.close(); exitApplication() }
+    val quit = { player?.close(); stageMediaCache?.close(); offline.close(); exitApplication() }
     Tray(icon = painterResource("echo-icon.png"), tooltip = "Echo Music", onAction = showWindow) {
         Item("Open Echo Music", onClick = showWindow)
         Separator()
@@ -232,6 +234,9 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     val google = remember(accountFile) { DesktopGoogleAccount(file = accountFile) }
     val account by google.state.collectAsState()
     val stageSimulator = remember(stagingMode) { if (stagingMode) StageConnectedPlayback() else null }
+    var stageNativePlayback by remember(stageSimulator) { mutableStateOf(false) }
+    var stagePlaybackTransition by remember(stageSimulator) { mutableStateOf(false) }
+    fun runWhenStageIdle(action: () -> Unit) = whenDesktopStageIdle(stagePlaybackTransition, action)
     val connectedPlayback: DesktopConnectedPlaybackBackend = remember(stagingMode) {
         stageSimulator ?: DesktopConnectedPlayback(store, google, player)
     }
@@ -279,7 +284,9 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     var accountJob by remember { mutableStateOf<Job?>(null) }
     var automaticSync by remember { mutableStateOf(false) }
     var confirmCloudSync by remember { mutableStateOf(false) }
-    val playbackFlow = remember(player, stageSimulator) { stageSimulator?.localPlayback ?: player.state }
+    val playbackFlow = remember(player, stageSimulator, stageNativePlayback) {
+        if (stageSimulator != null && !stageNativePlayback) stageSimulator.localPlayback else player.state
+    }
     val playback by playbackFlow.collectAsState()
     val downloads by offline.state.collectAsState()
     var library by remember { mutableStateOf(store.snapshot()) }
@@ -486,12 +493,26 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                 device.id == member.deviceId && device.sessionId == member.sessionId && "sync" in device.capabilities
             }) }
     } == true
-    val moveTo: (String) -> Unit = { id -> scope.launch {
-        runCatching { connectedPlayback.moveTo(id, true) }.onFailure { notice = it.message }
-    } }
+    val moveTo: (String) -> Unit = { id ->
+        if (stagingMode && stageNativePlayback) notice = "Move is unavailable while Stage is playing local audio."
+        else scope.launch { runCatching { connectedPlayback.moveTo(id, true) }.onFailure { notice = it.message } }
+    }
     val startTogether: (List<String>, Map<String, String>, Boolean) -> Unit = { ids, sessions, replace -> scope.launch {
-        runCatching { connectedPlayback.startTogether(ids, replacePlaying = replace, expectedTargetSessions = sessions) }
-            .onFailure { notice = it.message }
+        if (stagePlaybackTransition) return@launch
+        stagePlaybackTransition = stagingMode
+        var resumeNative = false
+        try {
+            if (stageNativePlayback) resumeNative = player.pauseForStageTransition()
+            connectedPlayback.startTogether(ids, replacePlaying = replace, expectedTargetSessions = sessions)
+            stageNativePlayback = false
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            val resumeError = if (resumeNative)
+                runCatching { player.resumeAfterStageTransitionFailure(true) }.exceptionOrNull() else null
+            notice = if (resumeError != null) "Stage simulation failed, and local playback could not resume. ${resumeError.message.orEmpty()}"
+            else error.message ?: "The current player could not be switched to Stage simulation."
+        }
+        finally { stagePlaybackTransition = false }
     } }
     val restorePrevious: () -> Unit = { scope.launch {
         runCatching { connectedPlayback.restoreLatestDisplacedPaused() }.onFailure { notice = it.message }
@@ -549,6 +570,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     fun focusedPlaybackRoute() = desktopFocusedPlaybackRoute(
         remoteFocused = remoteFocused, remoteAvailable = remoteLive,
         groupFocused = focusedGroup != null, stagingMode = stagingMode,
+        stageNativePlayback = stageNativePlayback, stageTransition = stagePlaybackTransition,
     )
     fun previousFocusedPlayback() {
         when (focusedPlaybackRoute()) {
@@ -663,10 +685,32 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         return true
     }
     fun play(items: List<Track>, index: Int, selectedOnly: Boolean = false) {
+        if (stagePlaybackTransition) return
         val track = items.getOrNull(index) ?: return
         if (dispatchPortableQueue(items, index, selectedOnly)) return
-        if (stageSimulator != null) {
-            stageSimulator.playLocal(items, index)
+        val isStageDemo = stageSimulator != null && isStageSilentDemoTrack(track)
+        if (stageSimulator != null && isStageDemo) {
+            val demoQueue = if (selectedOnly) listOf(track) else items
+            val demoIndex = if (selectedOnly) 0 else index
+            if (!stageNativePlayback) stageSimulator.playLocal(demoQueue, demoIndex)
+            else {
+                stagePlaybackTransition = true
+                scope.launch {
+                    var resumeNative = false
+                    try {
+                        resumeNative = player.pauseForStageTransition()
+                        stageSimulator.playLocal(demoQueue, demoIndex)
+                        stageNativePlayback = false
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) {
+                        val resumeError = if (resumeNative)
+                            runCatching { player.resumeAfterStageTransitionFailure(true) }.exceptionOrNull() else null
+                        notice = if (resumeError != null) "The demo player could not start, and local playback could not resume. ${resumeError.message.orEmpty()}"
+                        else error.message ?: "Local playback could not be paused for the demo player."
+                    }
+                    finally { stagePlaybackTransition = false }
+                }
+            }
             return
         }
         if (!desktopPlayable(track)) {
@@ -678,23 +722,31 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         val playable = items.filter(::desktopPlayable)
         val selected = items.take(index).count(::desktopPlayable)
         if (playable.isNotEmpty()) {
+            if (stageSimulator != null) {
+                stageSimulator.localCommand(ConnectedPlaybackAction.PAUSE)
+                stageNativePlayback = true
+                player.setStagePreparationEnabled(true)
+            }
             if (selectedOnly) player.searchSelected(track) else player.play(playable, selected)
         }
     }
     fun changeFocusedQueue(items: List<Track>, playNext: Boolean = false) {
+        if (stagePlaybackTransition) return
         if (currentFocusedRemoteId.value == null && focusedGroup == null) {
-            if (stageSimulator != null) stageSimulator.appendLocal(items, next = playNext)
+            if (stageSimulator != null && !stageNativePlayback) stageSimulator.appendLocal(items, next = playNext)
             else player.append(items.filter(::desktopPlayable), next = playNext)
             return
         }
         notice = "Queue append and Play next cannot preserve playback on a connected player yet. Use Play to replace its queue."
     }
     fun smartShuffle(items: List<Track>) {
+        if (stagePlaybackTransition) return
         if (smartJob?.isActive == true) return
         val focusedRemoteId = currentFocusedRemoteId.value
         val focusedRemoteSession = lastSelectedRemote?.sessionId
         val focusedGroup = currentFocusedGroupRef.value
         val routed = focusedRemoteId != null || focusedGroup != null
+        val stageRouteAtStart = stageNativePlayback
         val captured = playback
         val original = items.filter(::desktopPlayable)
         val playlist = selectedPlaylist
@@ -708,6 +760,9 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                 require(playlist == null || latest.playlists.find { it.id == playlist.id }?.trackIds == playlist.trackIds) {
                     "The playlist changed while finding related songs. Try Smart shuffle again."
                 }
+                require(!stagePlaybackTransition && stageNativePlayback == stageRouteAtStart) {
+                    "Stage playback changed while preparing Smart shuffle. Try again."
+                }
                 if (routed) {
                     require(currentFocusedRemoteId.value == focusedRemoteId && currentFocusedGroupRef.value == focusedGroup &&
                         lastSelectedRemote?.sessionId == focusedRemoteSession) {
@@ -716,7 +771,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     dispatchPortableQueue(mixed.queue, 0, selectedOnly = false)
                 } else {
                     val keep = retained?.id?.takeIf { it == mixed.anchor.id }
-                    val applied = if (stageSimulator != null) {
+                    val applied = if (stageSimulator != null && !stageNativePlayback) {
                         stageSimulator.playLocal(mixed.queue, 0); true
                     } else player.applySmartQueue(mixed.queue, captured.occurrence, keep, captured.queueRevision)
                     require(applied) {
@@ -1002,15 +1057,15 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     LocalQueueSidebar(
                         playback, upcomingIndexes, recommendedIds,
                         onClose = { queueOpen = false },
-                        onClear = { selectedRemoteId = null; if (stageSimulator != null) stageSimulator.clearLocalUpcoming() else player.clearUpcoming() },
-                        onJump = { index, revision -> selectedRemoteId = null
-                            if (stageSimulator != null) stageSimulator.jumpLocal(index, revision) else scope.launch { player.jumpTo(index, revision) } },
-                        onMove = { from, to, occurrence, revision -> selectedRemoteId = null
-                            if (stageSimulator != null) stageSimulator.moveLocal(from, to, occurrence, revision)
-                            else scope.launch { player.moveUpcoming(from, to, occurrence, revision) } },
-                        onRemove = { index, occurrence, revision -> selectedRemoteId = null
-                            if (stageSimulator != null) stageSimulator.removeLocal(index, occurrence, revision)
-                            else scope.launch { player.removeUpcoming(index, occurrence, revision) } },
+                        onClear = { runWhenStageIdle { selectedRemoteId = null; if (stageSimulator != null && !stageNativePlayback) stageSimulator.clearLocalUpcoming() else player.clearUpcoming() } },
+                        onJump = { index, revision -> runWhenStageIdle { selectedRemoteId = null
+                            if (stageSimulator != null && !stageNativePlayback) stageSimulator.jumpLocal(index, revision) else scope.launch { player.jumpTo(index, revision) } } },
+                        onMove = { from, to, occurrence, revision -> runWhenStageIdle { selectedRemoteId = null
+                            if (stageSimulator != null && !stageNativePlayback) stageSimulator.moveLocal(from, to, occurrence, revision)
+                            else scope.launch { player.moveUpcoming(from, to, occurrence, revision) } } },
+                        onRemove = { index, occurrence, revision -> runWhenStageIdle { selectedRemoteId = null
+                            if (stageSimulator != null && !stageNativePlayback) stageSimulator.removeLocal(index, occurrence, revision)
+                            else scope.launch { player.removeUpcoming(index, occurrence, revision) } } },
                     )
                 }
             }
@@ -1035,13 +1090,13 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     connectedPlayback.requestGroup(dev.echo.data.firebase.GroupActionV2.SEEK, position,
                         target.ref, target.timelineSequence, target.occurrenceId)
                 }.onFailure { notice = it.message } } },
-                onLocalVolume = { if (stageSimulator != null) stageSimulator.setLocalVolume(it) else player.setVolume(it) },
-                onLocalRepeat = { if (connectedV2.group == null) if (stageSimulator != null) stageSimulator.cycleLocalRepeat()
-                    else player.setRepeatMode(DesktopRepeatMode.entries[(playback.repeatMode.ordinal + 1) % DesktopRepeatMode.entries.size]) },
-                onLocalShuffle = { if (connectedV2.group == null) { selectedRemoteId = null
-                    if (stageSimulator != null) stageSimulator.shuffleLocalUpcoming() else player.shuffleUpcoming() } },
-                onLocalSleep = { if (connectedV2.group == null) if (stageSimulator != null) stageSimulator.setLocalSleepTimer(it)
-                    else player.setSleepTimer(it) }, onRemoteCommand = ::sendRemoteCommand,
+                onLocalVolume = { value -> runWhenStageIdle { if (stageSimulator != null && !stageNativePlayback) stageSimulator.setLocalVolume(value) else player.setVolume(value) } },
+                onLocalRepeat = { runWhenStageIdle { if (connectedV2.group == null) if (stageSimulator != null && !stageNativePlayback) stageSimulator.cycleLocalRepeat()
+                    else player.setRepeatMode(DesktopRepeatMode.entries[(playback.repeatMode.ordinal + 1) % DesktopRepeatMode.entries.size]) } },
+                onLocalShuffle = { runWhenStageIdle { if (connectedV2.group == null) { selectedRemoteId = null
+                    if (stageSimulator != null && !stageNativePlayback) stageSimulator.shuffleLocalUpcoming() else player.shuffleUpcoming() } } },
+                onLocalSleep = { minutes -> runWhenStageIdle { if (connectedV2.group == null) if (stageSimulator != null && !stageNativePlayback) stageSimulator.setLocalSleepTimer(minutes)
+                    else player.setSleepTimer(minutes) } }, onRemoteCommand = ::sendRemoteCommand,
                 onlinePlayers = onlinePlayers, selectedRemoteId = selectedRemoteId,
                 sidecarPlayers = sidecarPlayers,
                 onSidecarFocus = ::focusPlayer,
@@ -1054,15 +1109,15 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     }
                 },
                 upcomingIndexes = upcomingIndexes, playback = playback, recommendedIds = recommendedIds,
-                onClearQueue = { selectedRemoteId = null; if (stageSimulator != null) stageSimulator.clearLocalUpcoming() else player.clearUpcoming() },
-                onJump = { index, revision -> selectedRemoteId = null
-                    if (stageSimulator != null) stageSimulator.jumpLocal(index, revision) else scope.launch { player.jumpTo(index, revision) } },
-                onMove = { from, to, occurrence, revision -> selectedRemoteId = null
-                    if (stageSimulator != null) stageSimulator.moveLocal(from, to, occurrence, revision)
-                    else scope.launch { player.moveUpcoming(from, to, occurrence, revision) } },
-                onRemove = { index, occurrence, revision -> selectedRemoteId = null
-                    if (stageSimulator != null) stageSimulator.removeLocal(index, occurrence, revision)
-                    else scope.launch { player.removeUpcoming(index, occurrence, revision) } })
+                onClearQueue = { runWhenStageIdle { selectedRemoteId = null; if (stageSimulator != null && !stageNativePlayback) stageSimulator.clearLocalUpcoming() else player.clearUpcoming() } },
+                onJump = { index, revision -> runWhenStageIdle { selectedRemoteId = null
+                    if (stageSimulator != null && !stageNativePlayback) stageSimulator.jumpLocal(index, revision) else scope.launch { player.jumpTo(index, revision) } } },
+                onMove = { from, to, occurrence, revision -> runWhenStageIdle { selectedRemoteId = null
+                    if (stageSimulator != null && !stageNativePlayback) stageSimulator.moveLocal(from, to, occurrence, revision)
+                    else scope.launch { player.moveUpcoming(from, to, occurrence, revision) } } },
+                onRemove = { index, occurrence, revision -> runWhenStageIdle { selectedRemoteId = null
+                    if (stageSimulator != null && !stageNativePlayback) stageSimulator.removeLocal(index, occurrence, revision)
+                    else scope.launch { player.removeUpcoming(index, occurrence, revision) } } })
         }
         if (stagingMode) FloatingActionButton(
             onClick = { showStageAdmin = true },
@@ -1177,13 +1232,13 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             onRemoteCommand = ::sendRemoteCommand,
             queueOpen = queueOpen, onToggleQueue = { queueOpen = !queueOpen },
             localVolume = playback.volume, localRepeat = playback.repeatMode.name.lowercase(), localSleep = playback.sleepRemainingMs,
-            onLocalVolume = { if (stageSimulator != null) stageSimulator.setLocalVolume(it) else player.setVolume(it) },
-            onLocalRepeat = { if (focusedGroup == null) if (stageSimulator != null) stageSimulator.cycleLocalRepeat()
-                else player.setRepeatMode(DesktopRepeatMode.entries[(playback.repeatMode.ordinal + 1) % DesktopRepeatMode.entries.size]) },
-            onLocalShuffle = { if (focusedGroup == null) { selectedRemoteId = null
-                if (stageSimulator != null) stageSimulator.shuffleLocalUpcoming() else player.shuffleUpcoming() } },
-            onLocalSleep = { if (focusedGroup == null) if (stageSimulator != null) stageSimulator.setLocalSleepTimer(it)
-                else player.setSleepTimer(it) },
+            onLocalVolume = { value -> runWhenStageIdle { if (stageSimulator != null && !stageNativePlayback) stageSimulator.setLocalVolume(value) else player.setVolume(value) } },
+            onLocalRepeat = { runWhenStageIdle { if (focusedGroup == null) if (stageSimulator != null && !stageNativePlayback) stageSimulator.cycleLocalRepeat()
+                else player.setRepeatMode(DesktopRepeatMode.entries[(playback.repeatMode.ordinal + 1) % DesktopRepeatMode.entries.size]) } },
+            onLocalShuffle = { runWhenStageIdle { if (focusedGroup == null) { selectedRemoteId = null
+                if (stageSimulator != null && !stageNativePlayback) stageSimulator.shuffleLocalUpcoming() else player.shuffleUpcoming() } } },
+            onLocalSleep = { minutes -> runWhenStageIdle { if (focusedGroup == null) if (stageSimulator != null && !stageNativePlayback) stageSimulator.setLocalSleepTimer(minutes)
+                else player.setSleepTimer(minutes) } },
             playerPicker = playerPicker,
             groupMembers = connectedV2.group?.members.orEmpty().map { member ->
                 val name = if (member.deviceId == ownDeviceId) "This laptop" else
@@ -1197,15 +1252,15 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             localQueuePane = {
                 LocalQueueSidebar(playback, upcomingIndexes, recommendedIds,
                     onClose = { queueOpen = false },
-                    onClear = { selectedRemoteId = null; if (stageSimulator != null) stageSimulator.clearLocalUpcoming() else player.clearUpcoming() },
-                    onJump = { index, revision -> selectedRemoteId = null
-                        if (stageSimulator != null) stageSimulator.jumpLocal(index, revision) else scope.launch { player.jumpTo(index, revision) } },
-                    onMove = { from, to, occurrence, revision -> selectedRemoteId = null
-                        if (stageSimulator != null) stageSimulator.moveLocal(from, to, occurrence, revision)
-                        else scope.launch { player.moveUpcoming(from, to, occurrence, revision) } },
-                    onRemove = { index, occurrence, revision -> selectedRemoteId = null
-                        if (stageSimulator != null) stageSimulator.removeLocal(index, occurrence, revision)
-                        else scope.launch { player.removeUpcoming(index, occurrence, revision) } })
+                    onClear = { runWhenStageIdle { selectedRemoteId = null; if (stageSimulator != null && !stageNativePlayback) stageSimulator.clearLocalUpcoming() else player.clearUpcoming() } },
+                    onJump = { index, revision -> runWhenStageIdle { selectedRemoteId = null
+                        if (stageSimulator != null && !stageNativePlayback) stageSimulator.jumpLocal(index, revision) else scope.launch { player.jumpTo(index, revision) } } },
+                    onMove = { from, to, occurrence, revision -> runWhenStageIdle { selectedRemoteId = null
+                        if (stageSimulator != null && !stageNativePlayback) stageSimulator.moveLocal(from, to, occurrence, revision)
+                        else scope.launch { player.moveUpcoming(from, to, occurrence, revision) } } },
+                    onRemove = { index, occurrence, revision -> runWhenStageIdle { selectedRemoteId = null
+                        if (stageSimulator != null && !stageNativePlayback) stageSimulator.removeLocal(index, occurrence, revision)
+                        else scope.launch { player.removeUpcoming(index, occurrence, revision) } } })
             },
         )
         }

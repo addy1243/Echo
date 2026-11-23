@@ -8,8 +8,73 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class YouTubeDownloaderTest {
+    @Test fun cancellingSpeculativeCoroutineCancelsItsExactBlockedCall() = runBlocking {
+        val entered = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+        val token = SpeculativeExtractionToken()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            entered.countDown()
+            try {
+                while (!chain.call().isCanceled()) {
+                    try { Thread.sleep(1_000) } catch (_: InterruptedException) { }
+                }
+                throw IOException("cancelled")
+            } finally { exited.countDown() }
+        }.build()
+        val downloader = YouTubeDownloader(client).apply { speculativeToken = token }
+        val request = Request.newBuilder().get("https://www.youtube.com/watch?v=aB12_cD34-e").build()
+        val job = launch(Dispatchers.IO) {
+            val handler = cancelSpeculationOnJobCancellation(token)
+            try { runInterruptible(Dispatchers.IO) { runCatching { downloader.execute(request) } } }
+            finally { handler.dispose() }
+        }
+
+        try {
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            withTimeout(2_000) { job.cancelAndJoin() }
+            assertTrue("blocked OkHttp interceptor did not exit", exited.await(2, TimeUnit.SECONDS))
+            assertTrue("job cancellation did not cancel the token", runCatching { token.throwIfCancelled() }.isFailure)
+        } finally {
+            token.cancel()
+            job.cancel()
+        }
+    }
+
+    @Test fun speculativeExecuteIsInterruptedByCancellingItsExactOkHttpCall() {
+        val entered = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+        val token = SpeculativeExtractionToken()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            entered.countDown()
+            try {
+                while (!chain.call().isCanceled()) Thread.sleep(5)
+                throw IOException("cancelled")
+            } finally { exited.countDown() }
+        }.build()
+        val downloader = YouTubeDownloader(client).apply { speculativeToken = token }
+        val request = Request.newBuilder().get("https://www.youtube.com/watch?v=aB12_cD34-e").build()
+        val worker = Thread { runCatching { downloader.execute(request) } }.apply { start() }
+
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+        token.cancel()
+        assertTrue("active request did not observe cancellation", exited.await(2, TimeUnit.SECONDS))
+        worker.join(2_000)
+        assertFalse("blocked speculative request remained active", worker.isAlive)
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) { token.throwIfCancelled() }
+    }
+
     @Test fun preservesMethodsBodiesAndHeadersWithoutNetwork() {
         listOf("GET", "HEAD", "POST").forEach { method ->
             val body = if (method == "POST") "{\"query\":\"music\"}".toByteArray() else null

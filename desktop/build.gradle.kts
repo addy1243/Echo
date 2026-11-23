@@ -191,3 +191,11 @@ tasks.register<JavaExec>("publishedWindowsUpdateCheck") {
     providers.gradleProperty("echoDiagnoseWindowsBaseline").orNull?.let { args("--diagnose-from-version", it) }
         ?: providers.gradleProperty("echoPublishedWindowsBaseline").orNull?.let { args("--download-from-version", it) }
 }
+tasks.register<JavaExec>("stageCacheNativeCheck") {
+    group = "verification"
+    description = "Opt-in native VLC check of generated Stage cache bytes after the synthetic origin becomes unavailable."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.echo.desktop.DesktopStageCacheNativeCheckKt")
+    jvmArgs("--add-modules=jdk.httpserver")
+}

@@ -29,6 +29,9 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.collectLatest
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
@@ -41,7 +44,20 @@ internal fun desktopPlaybackRetryDelayMs(attempt: Int): Long = when (attempt) {
     else -> minOf(60_000L, 6_000L * (1L shl (attempt - 3).coerceIn(0, 10)))
 }
 
+internal const val DESKTOP_PLAYBACK_MAX_RETRIES = 5
+internal fun shouldRetryDesktopPlayback(bounded: Boolean, nextAttempt: Int, responseCode: Int?): Boolean =
+    responseCode?.let { it in 400..499 } != true && (!bounded || nextAttempt in 1..DESKTOP_PLAYBACK_MAX_RETRIES)
+
 internal fun desktopPlaybackIsActive(state: DesktopPlaybackState): Boolean = state.playing || state.retrying
+internal fun desktopPlaybackHasPlayIntent(state: DesktopPlaybackState, wantsPlaying: Boolean): Boolean =
+    wantsPlaying || state.playing || state.retrying
+internal fun desktopPlaybackNeedsReload(state: DesktopPlaybackState, playerAvailable: Boolean): Boolean =
+    state.current != null && !state.loading && !state.playing && !playerAvailable && state.error == null &&
+        !(state.positionMs >= state.durationMs && state.durationMs > 0)
+
+internal fun pausedForStageTransition(state: DesktopPlaybackState): DesktopPlaybackState = state.copy(
+    playing = false, loading = false, retrying = false, transportRevision = state.transportRevision + 1,
+)
 
 internal fun finishDesktopPlaybackRetry(state: DesktopPlaybackState, trackId: String, occurrence: Long) =
     if (state.retrying && state.current?.id == trackId && state.occurrence == occurrence) state.copy(retrying = false) else state
@@ -73,6 +89,76 @@ data class DesktopPlaybackState(
 internal fun upcomingDesktopTracks(state: DesktopPlaybackState): List<Track> =
     if (state.current == null) emptyList() else state.queue.drop(state.index + 1) +
         if (state.repeatMode == DesktopRepeatMode.ALL) state.queue.take(state.index) else emptyList()
+
+internal fun stagePreparationWindow(state: DesktopPlaybackState): List<Track> {
+    val current = state.current ?: return emptyList()
+    fun step(index: Int, direction: Int): Int? = when {
+        state.repeatMode == DesktopRepeatMode.ALL && state.queue.isNotEmpty() ->
+            (index + direction + state.queue.size) % state.queue.size
+        index + direction in state.queue.indices -> index + direction
+        else -> null
+    }
+    val behind = buildList {
+        var previous = state.index
+        repeat(2) {
+            previous = step(previous, -1) ?: return@repeat
+            add(state.queue[previous])
+        }
+    }
+    val ahead = buildList {
+        var next = state.index
+        repeat(2) {
+            next = step(next, 1) ?: return@repeat
+            add(state.queue[next])
+        }
+    }
+    return behind + current + ahead
+}
+
+internal fun stagePreparationPriority(state: DesktopPlaybackState): List<Track> {
+    val window = stagePreparationWindow(state)
+    if (window.isEmpty()) return emptyList()
+    val behindCount = if (state.repeatMode == DesktopRepeatMode.ALL) 2 else minOf(2, state.index)
+    val ahead = window.drop(behindCount + 1)
+    return ahead + window.drop(behindCount).take(1) + window.take(behindCount)
+}
+
+internal data class StagePreparationFence(
+    val queueRevision: Long, val occurrence: Long, val transportRevision: Long, val index: Int,
+    val queueIds: List<String>, val repeatMode: DesktopRepeatMode,
+    val targetEnabled: Boolean = true, val wantsPlaying: Boolean = true, val offlineOnly: Boolean = false,
+)
+
+internal fun stagePreparationFence(state: DesktopPlaybackState, targetEnabled: Boolean = true,
+    wantsPlaying: Boolean = true, offlineOnly: Boolean = false) = StagePreparationFence(
+    state.queueRevision, state.occurrence, state.transportRevision, state.index, state.queue.map { it.id }, state.repeatMode,
+    targetEnabled, wantsPlaying, offlineOnly,
+)
+
+internal fun stagePreparationFenceIsCurrent(captured: StagePreparationFence, current: DesktopPlaybackState,
+    targetEnabled: Boolean = true, wantsPlaying: Boolean = true, offlineOnly: Boolean = false) =
+    captured == stagePreparationFence(current, targetEnabled, wantsPlaying, offlineOnly)
+
+internal data class StagePreparationFlowKey(
+    val fence: StagePreparationFence,
+    val version: Long,
+    val playing: Boolean,
+    val loading: Boolean,
+    val retrying: Boolean,
+    val ended: Boolean,
+    val connectedGroup: Boolean,
+)
+
+internal fun stagePreparationFlowKey(state: DesktopPlaybackState, version: Long, targetEnabled: Boolean,
+    wantsPlaying: Boolean, offlineOnly: Boolean, connectedGroup: Boolean) = StagePreparationFlowKey(
+    stagePreparationFence(state, targetEnabled, wantsPlaying, offlineOnly), version,
+    state.playing, state.loading, state.retrying, state.ended, connectedGroup,
+)
+
+internal fun shouldPrepareStageMedia(state: DesktopPlaybackState, targetEnabled: Boolean,
+    wantsPlaying: Boolean, offlineOnly: Boolean, connectedGroup: Boolean) =
+    targetEnabled && wantsPlaying && state.playing && !state.loading && !state.ended && state.current != null &&
+        !offlineOnly && !connectedGroup
 
 internal fun appendedDesktopQueue(state: DesktopPlaybackState, items: List<Track>, next: Boolean): DesktopPlaybackState? {
     val current = state.current ?: return null
@@ -143,6 +229,8 @@ class DesktopPlayback(
     private val offline: DesktopOfflineRepository? = null,
     recoveryFile: File = File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "EchoMusic/playback-v2-recovery.json"),
     findLocalTrack: (String) -> Track? = { null },
+    private val boundTransientPlaybackRetries: Boolean = false,
+    private val stageMediaCache: DesktopStageMediaCache? = null,
     private val onHistory: (Track, String, Long) -> Unit = { _, _, _ -> },
 ) : Closeable, NativePlaybackBridgeV2 {
     fun isV2Participating(): Boolean = activeGroup != null || preparedTransfer != null ||
@@ -164,7 +252,9 @@ class DesktopPlayback(
     private var factory: MediaPlayerFactory? = null
     private var player: MediaPlayer? = null
     private var source: DesktopAudioSource? = null
-    private data class NativeSlot(val player: MediaPlayer?, val source: DesktopAudioSource?, val state: DesktopPlaybackState)
+    private var cachedLease: CachedStageFile? = null
+    private data class NativeSlot(val player: MediaPlayer?, val source: DesktopAudioSource?, val state: DesktopPlaybackState,
+        val cachedLease: CachedStageFile? = null)
     private data class PreparedTransfer(
         val operationId: String,
         val queue: TransferQueue,
@@ -199,6 +289,9 @@ class DesktopPlayback(
     private var playingSince: TimeSource.Monotonic.ValueTimeMark? = null
     @Volatile private var closed = false
     private var remoteActive = false
+    @Volatile private var stagePreparationEnabled = stageMediaCache != null
+    private val stagePreparationVersion = MutableStateFlow(0L)
+    private var stagePreparationJob: Job? = null
 
     init {
         mutableState.value = mutableState.value.copy(displacedMoveOperationId =
@@ -348,8 +441,8 @@ class DesktopPlayback(
         }
         require(positionMs in 0..stage.queue.entries.first().recording.durationMs) { "Position is outside the current song" }
         val prior = player?.let { native ->
-            NativeSlot(native, source, state.value.copy(positionMs = native.status().time().coerceAtLeast(0), playing = false))
-        } ?: NativeSlot(null, source, state.value.copy(playing = false))
+            NativeSlot(native, source, state.value.copy(positionMs = native.status().time().coerceAtLeast(0), playing = false), cachedLease)
+        } ?: NativeSlot(null, source, state.value.copy(playing = false), cachedLease)
         var newlySavedBackupKey: String? = null
         if (stage.group == null && preserveMoveBackup) {
             val key = moveRecoveryKey(operationId)
@@ -365,6 +458,7 @@ class DesktopPlayback(
 
         val oldPlayer = player
         val oldSource = source
+        val oldCachedLease = cachedLease
         val oldGroup = activeGroup
         val oldTransferQueue = activeTransferQueue
         val oldIntent = state.value.playing
@@ -385,6 +479,7 @@ class DesktopPlayback(
         val ticket = ++generation
         player = stage.player
         source = stage.source
+        cachedLease = null
         attachPlaybackEvents(stage.player, ticket)
         wantsPlaying = play
         activeTransferQueue = stage.queue
@@ -414,6 +509,7 @@ class DesktopPlayback(
             if (stage.source !== prior.source) stage.source.close()
             player = prior.player
             source = prior.source
+            cachedLease = prior.cachedLease
             activeTransferQueue = oldTransferQueue
             activeGroup = oldGroup
             if (prior.player != null) {
@@ -438,6 +534,7 @@ class DesktopPlayback(
         if (stage.group != null && groupBackups[stage.group.groupId]?.player !== oldPlayer) {
             oldPlayer?.release()
             if (oldSource !== stage.source) oldSource?.close()
+            if (oldCachedLease !== cachedLease) oldCachedLease?.close()
         }
         activatingTransferOperationId = null
         if (stage.group == null && preserveMoveBackup) update { it.copy(displacedMoveOperationId = recovery.latestMoveOperationId()) }
@@ -538,14 +635,17 @@ class DesktopPlayback(
     private suspend fun restoreSlotPaused(backup: NativeSlot): EngineObservation {
         val currentPlayer = player
         val currentSource = source
+        val currentCachedLease = cachedLease
         if (currentPlayer !== backup.player) currentPlayer?.release()
         if (currentSource !== backup.source) currentSource?.close()
+        if (currentCachedLease !== backup.cachedLease) currentCachedLease?.close()
         load?.cancel()
         generation++
         val nextQueueRevision = state.value.queueRevision + 1
         val nextTransportRevision = state.value.transportRevision + 1
         player = backup.player
         source = backup.source
+        cachedLease = backup.cachedLease
         activeGroup = null
         activeTransferQueue = null
         wantsPlaying = false
@@ -592,6 +692,7 @@ class DesktopPlayback(
         (displacedTransfers.values + groupBackups.values).distinctBy { it.player }.forEach { slot ->
             if (slot.player != null && slot.player !== player) runCatching { slot.player.release() }
             if (slot.source != null && slot.source !== source) runCatching { slot.source.close() }
+            if (slot.cachedLease != null && slot.cachedLease !== cachedLease) runCatching { slot.cachedLease.close() }
         }
         displacedTransfers.clear()
         groupBackups.clear()
@@ -599,6 +700,7 @@ class DesktopPlayback(
 
     init { offline?.let { repository -> scope.launch {
         repository.state.collect { settings ->
+            stagePreparationVersion.value++
             if (settings.offlineOnly && remoteActive) {
                 ++generation; load?.cancel(); wantsPlaying = false; record("INTERRUPTED")
                 source?.close(); source = null; remoteActive = false
@@ -606,7 +708,46 @@ class DesktopPlayback(
                 update { it.copy(playing = false, loading = false, error = "Offline mode is enabled. Choose downloaded music or a local file.") }
             }
         }
-    } } }
+    } }
+        if (stageMediaCache != null) scope.launch {
+            combine(state, stagePreparationVersion) { playback, version -> playback to version }
+                .distinctUntilChangedBy { (playback, version) ->
+                    stagePreparationFlowKey(playback, version, stagePreparationEnabled, wantsPlaying,
+                        offline?.state?.value?.offlineOnly == true, activeGroup != null)
+                }.collectLatest { (playback, _) ->
+                val fence = stagePreparationFence(playback, stagePreparationEnabled, wantsPlaying,
+                    offline?.state?.value?.offlineOnly == true)
+                val eligible = stagePreparationEnabled && activeGroup == null && playback.current != null &&
+                    !playback.ended && offline?.state?.value?.offlineOnly != true
+                val shouldPrepare = shouldPrepareStageMedia(playback, stagePreparationEnabled, wantsPlaying,
+                    offline?.state?.value?.offlineOnly == true, activeGroup != null)
+                val window = if (eligible) stagePreparationWindow(playback).filter(::stageCacheableTrack) else emptyList()
+                val preparationOrder = if (shouldPrepare) stagePreparationPriority(playback).filter(::stageCacheableTrack) else emptyList()
+                runCatching { stageMediaCache?.reconcile(window.mapTo(mutableSetOf()) { it.id }) }
+                if (shouldPrepare) {
+                    preparationOrder.forEach { track ->
+                        currentCoroutineContext().ensureActive()
+                        if (!stagePreparationFenceIsCurrent(fence, state.value, stagePreparationEnabled, wantsPlaying,
+                                offline?.state?.value?.offlineOnly == true) || !stagePreparationEnabled ||
+                            !wantsPlaying || activeGroup != null || offline?.state?.value?.offlineOnly == true) return@collectLatest
+                        try {
+                            withContext(Dispatchers.IO) { stageMediaCache?.prepare(track)?.close() }
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            if (!stagePreparationFenceIsCurrent(fence, state.value, stagePreparationEnabled, wantsPlaying,
+                                    offline?.state?.value?.offlineOnly == true)) return@collectLatest
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun setStagePreparationEnabled(enabled: Boolean) {
+        if (stageMediaCache == null || closed || stagePreparationEnabled == enabled) return
+        stagePreparationEnabled = enabled
+        stagePreparationVersion.value++
+    }
 
     private fun update(transform: (DesktopPlaybackState) -> DesktopPlaybackState) { mutableState.value = transform(mutableState.value) }
 
@@ -683,6 +824,7 @@ class DesktopPlayback(
             retryJob = null
             retryAttempt = 0
         }
+        stagePreparationVersion.value++
         load?.cancel()
         val ticket = ++generation
         if (!preserveBridgeQueue) { activeGroup = null; activeTransferQueue = null; discardBackups() }
@@ -695,6 +837,7 @@ class DesktopPlayback(
             transportRevision = if (automaticRetry) it.transportRevision + 1 else it.transportRevision) }
         player?.controls()?.stop(); player?.release(); player = null
         source?.close(); source = null
+        cachedLease?.close(); cachedLease = null
         remoteActive = false
         if (automaticRetry) stopCounting()
         else { listenedMs = 0; playingSince = null; playedRecorded = false; terminalRecorded = false }
@@ -706,11 +849,18 @@ class DesktopPlayback(
                     "local" -> localAudioFile(track).absolutePath
                     "youtube" -> {
                         check(offline?.state?.value?.offlineOnly != true) { "Offline mode is enabled" }
-                        remoteActive = true
-                        val resolved = provider.resolve(track) ?: error("Recording has no playable audio")
-                        ensureActive()
-                        if (generation != ticket) return@launch
-                        DesktopAudioSource(resolved) { provider.resolve(track) }.also { source = it }.uri
+                        val cached = if (stagePreparationEnabled) runCatching { stageMediaCache?.pin(track.id) }.getOrNull() else null
+                        if (cached != null) {
+                            cachedLease = cached
+                            remoteActive = false
+                            cached.file.absolutePath
+                        } else {
+                            remoteActive = true
+                            val resolved = provider.resolve(track) ?: error("Recording has no playable audio")
+                            ensureActive()
+                            if (generation != ticket) return@launch
+                            DesktopAudioSource(resolved) { provider.resolve(track) }.also { source = it }.uri
+                        }
                     }
                     else -> error("This provider is not supported on desktop yet")
                 }
@@ -750,14 +900,15 @@ class DesktopPlayback(
         val current = state.value
         val track = current.current ?: return false
         val failedSource = source
+        val nextAttempt = retryAttempt + 1
         if (closed || !wantsPlaying || activeGroup != null || !remoteActive || current.current?.provider != "youtube" ||
-            responseCode?.let { it in 400..499 } == true) {
+            !shouldRetryDesktopPlayback(boundTransientPlaybackRetries, nextAttempt, responseCode)) {
             cancelPlaybackRetry()
             return false
         }
         val occurrence = current.occurrence
         val trackId = track.id
-        retryAttempt = (retryAttempt + 1).coerceAtMost(100)
+        retryAttempt = nextAttempt
         val delayMs = desktopPlaybackRetryDelayMs(retryAttempt)
         val attempt = ++retryToken
         retryJob?.cancel()
@@ -793,17 +944,57 @@ class DesktopPlayback(
 
     fun toggle() { if (!closed) scope.launch { if (!state.value.loading) setPlayingNow(!desktopPlaybackIsActive(state.value)) } }
 
+    /** Pause local output before Stage switches to its independent simulated playback queue. */
+    internal suspend fun pauseForStageTransition(): Boolean = withContext(dispatcher) {
+        check(!closed) { "This player session has closed" }
+        check(activeGroup == null) { "Leave Play together before switching Stage playback" }
+        setStagePreparationEnabled(false)
+        val shouldResume = desktopPlaybackHasPlayIntent(state.value, wantsPlaying)
+        wantsPlaying = false
+        stagePreparationVersion.value++
+        cancelPlaybackRetry()
+        if (state.value.loading) {
+            ++generation
+            load?.cancel()
+            load = null
+            remoteActive = false
+            stopCounting()
+            source?.close(); source = null
+            player?.controls()?.stop(); player?.release(); player = null
+            cachedLease?.close(); cachedLease = null
+            update { pausedForStageTransition(it) }
+        } else {
+            setPlayingNow(false)
+        }
+        shouldResume
+    }
+
+    /** Resume a native queue after a Stage simulation transition failed. */
+    internal suspend fun resumeAfterStageTransitionFailure(shouldResume: Boolean) = withContext(dispatcher) {
+        if (!shouldResume || closed || activeGroup != null) return@withContext
+        val current = state.value
+        if (current.current == null || current.loading || current.playing) return@withContext
+        setStagePreparationEnabled(true)
+        wantsPlaying = true
+        start(current.queue, current.index, preserveBridgeQueue = true,
+            requestedPositionMs = current.positionMs, automaticRetry = true)
+    }
+
     private fun setPlayingNow(playing: Boolean) {
         if (activeGroup != null) return
+        if (wantsPlaying != playing) stagePreparationVersion.value++
         val wasActive = desktopPlaybackIsActive(state.value)
         if (!playing) cancelPlaybackRetry()
         if (wasActive != playing) update { it.copy(transportRevision = it.transportRevision + 1) }
-        if (state.value.loading) { wantsPlaying = playing; return }
-        if (!playing) { wantsPlaying = false; stopCounting(); player?.controls()?.setPause(true); update { it.copy(playing = false, retrying = false) } }
+        if (state.value.loading) { wantsPlaying = playing; stagePreparationVersion.value++; return }
+        if (!playing) { wantsPlaying = false; stagePreparationVersion.value++; stopCounting(); player?.controls()?.setPause(true); update { it.copy(playing = false, retrying = false) } }
         else if (state.value.current != null && !state.value.playing) {
             wantsPlaying = true
             if (state.value.error != null || state.value.positionMs >= state.value.durationMs && state.value.durationMs > 0)
                 start(state.value.queue, state.value.index, requestedPositionMs = state.value.positionMs)
+            else if (desktopPlaybackNeedsReload(state.value, player != null))
+                start(state.value.queue, state.value.index, preserveBridgeQueue = true,
+                    requestedPositionMs = state.value.positionMs, automaticRetry = true)
             else player?.controls()?.play()
         }
     }
@@ -978,14 +1169,19 @@ class DesktopPlayback(
             ++generation; load?.cancel(); cancelPlaybackRetry(); record("INTERRUPTED")
             preparedTransfer?.let(::discardPrepared)
             discardBackups()
-            source?.close(); source = null
             player?.controls()?.stop(); player?.release(); player = null
+            source?.close(); source = null
+            cachedLease?.close(); cachedLease = null
             factory?.release(); factory = null
+            stageMediaCache?.close()
             scope.cancel()
         } }
         dispatcher.close()
     }
 }
+
+private fun stageCacheableTrack(track: Track): Boolean = track.provider == "youtube" &&
+    track.id.matches(Regex("youtube:[A-Za-z0-9_-]{11}"))
 
 private fun playableDesktopTrack(track: Track) = track.sourceUri != null && track.provider in setOf("local", "youtube")
 
