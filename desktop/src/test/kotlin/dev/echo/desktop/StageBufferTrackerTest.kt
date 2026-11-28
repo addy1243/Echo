@@ -6,6 +6,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class StageBufferTrackerTest {
+    @Test fun trackerIsHiddenInProductionButShownForLiveLocalStagePlayback() {
+        assertEquals(false, shouldShowStageBufferTracker(stagingMode = false, stageLiveLocal = true))
+        assertEquals(true, shouldShowStageBufferTracker(stagingMode = true, stageLiveLocal = true))
+        assertEquals(false, shouldShowStageBufferTracker(stagingMode = true, stageLiveLocal = false))
+    }
+
     @Test fun trackerUsesFiveQueueOffsetsAndKeepsMissingOccurrencesEmpty() {
         val current = position(0)
         val ahead = position(2)

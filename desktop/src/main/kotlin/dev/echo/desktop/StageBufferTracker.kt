@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.sp
 
 private val StageBufferOffsets = listOf(-2, -1, 0, 1, 2)
 
+internal fun shouldShowStageBufferTracker(stagingMode: Boolean, stageLiveLocal: Boolean): Boolean =
+    stagingMode && stageLiveLocal
+
 /** Returns the fixed tracker order while leaving unprepared occurrences absent. */
 internal fun stageBufferTrackerSlots(status: StageBufferStatus): List<StageBufferPosition?> {
     val positions = status.positions.associateBy { it.offset }
