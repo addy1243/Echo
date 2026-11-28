@@ -7,6 +7,13 @@ import dev.echo.data.firebase.ConnectedPlayerSnapshot
 
 internal data class SelectedRemotePlayer(val device: ConnectedDevice, val reconnecting: Boolean)
 
+internal fun showFocusedVideoControl(
+    videoEnabled: Boolean,
+    remoteMode: Boolean,
+    group: Boolean,
+    track: Track?,
+): Boolean = videoEnabled && !remoteMode && !group && track?.provider == "youtube"
+
 internal data class DesktopPlayerPresentationState(
     val track: Track?,
     val title: String?,

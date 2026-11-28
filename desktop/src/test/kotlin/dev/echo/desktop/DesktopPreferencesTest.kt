@@ -10,6 +10,55 @@ import org.junit.rules.TemporaryFolder
 class DesktopPreferencesTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun mediaCachingDefaultsOnAndPersistsAcrossOtherChanges() {
+        val file = temporary.root.toPath().resolve("appearance.json")
+        val preferences = DesktopPreferences(file)
+        assertTrue(preferences.mediaCachingEnabled)
+        preferences.updateMediaCachingEnabled(false)
+        preferences.updateStageVideoCachingEnabled(true)
+        assertFalse(DesktopPreferences(file).mediaCachingEnabled)
+        assertTrue(DesktopPreferences(file).stageVideoCachingEnabled)
+    }
+
+    @Test fun cacheDefaultsToAudioOnlyForNewAndExistingPreferences() {
+        val file = temporary.root.toPath().resolve("appearance.json")
+        assertFalse(DesktopPreferences(file).stageVideoCachingEnabled)
+        Files.writeString(file, """{"theme":"LIGHT","closeToTray":false}""")
+        val preferences = DesktopPreferences(file)
+        assertTrue(preferences.mediaCachingEnabled)
+        assertFalse(preferences.stageVideoCachingEnabled)
+        assertEquals(DesktopThemeMode.LIGHT, preferences.themeMode)
+        assertFalse(preferences.closeToTray)
+    }
+
+    @Test fun stageCacheChoicePersistsAndSurvivesOtherPreferenceUpdates() {
+        val file = temporary.root.toPath().resolve("appearance.json")
+        Files.writeString(file, """{"unrelated":"preserve"}""")
+        val preferences = DesktopPreferences(file)
+        preferences.updateStageVideoCachingEnabled(true)
+        preferences.setTheme(DesktopThemeMode.LIGHT)
+        preferences.setAccent("#83E5CB")
+        preferences.updateCloseToTray(false)
+        val reopened = DesktopPreferences(file)
+        assertTrue(reopened.stageVideoCachingEnabled)
+        assertEquals(DesktopThemeMode.LIGHT, reopened.themeMode)
+        assertEquals("#83E5CB", reopened.customAccent)
+        assertFalse(reopened.closeToTray)
+        assertEquals("preserve", org.json.JSONObject(Files.readString(file)).getString("unrelated"))
+        reopened.updateStageVideoCachingEnabled(false)
+        assertFalse(DesktopPreferences(file).stageVideoCachingEnabled)
+    }
+
+    @Test fun failedStageCachePreferenceSavePreservesFileAndActiveChoice() {
+        val file = temporary.root.toPath().resolve("appearance.json")
+        Files.writeString(file, "{broken")
+        val preferences = DesktopPreferences(file)
+        preferences.updateStageVideoCachingEnabled(true)
+        assertFalse(preferences.stageVideoCachingEnabled)
+        assertNotNull(preferences.error)
+        assertEquals("{broken", Files.readString(file))
+    }
+
     @Test fun tutorialCompletionMarkerPersistsAcrossRestart() {
         val file = temporary.root.toPath().resolve("preferences.json")
         val preferences = DesktopPreferences(file)
