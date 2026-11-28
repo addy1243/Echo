@@ -2,6 +2,13 @@
 
 Keep the three most recent completed work sessions only. Add a concise entry after a session is complete, including its date, what changed, executed evidence, and the next improvement. Do not copy proposed or failed checks as if they passed.
 
+## 2026-11-29 — 0.2.9 candidate preparation
+
+- PR #2 was merged as ef88295 after the owner reported Windows and Android acceptance completed. Set candidate Android 0.2.9/code20 and Windows 0.2.9; earlier releases and assets remain unchanged.
+- **Executed evidence:** PR data debug/release suites, core, desktop, Android app/playback unit tests, Android release lint and assembly, test APK assembly and independent code review passed. The owner-reported acceptance was not independently observed in this session.
+- **Remaining limits:** This is an unpublished candidate. Exact release packages, corresponding source, public asset checks, interactive updater installation, restart and data preservation have not yet been verified.
+- **Next improvement:** Build and verify from the committed release source, publish only after the required gates, and record the actual installed updater result.
+
 ## 2026-11-29 — Production release review and fixes
 
 - Reviewed PR #2 at dc2b944 against main 5519096 and confirmed published 0.2.7.1 is an ancestor. The owner reports the previously listed Windows and Android acceptance scenarios are done; individual results were not independently recorded in this session.
@@ -15,10 +22,3 @@ Keep the three most recent completed work sessions only. Add a concise entry aft
 - **Executed evidence:** Full desktop unit suite passed, including preference defaults, saved-choice and failed-write tests. Independent review checked startup ordering and found no confirmed regression; no visual acceptance was run.
 - **Remaining limits:** Actual Windows Settings layout and cache behavior with the new defaults still need owner verification. No release or merge to main.
 - **Next improvement:** Open a fresh isolated production preview for the owner to check the layout and defaults, then continue native release acceptance.
-
-## 2026-11-28 — Windows production feature parity
-
-- Exposed the focused local YouTube video control, Cinema/Ambient screensaver and measured floating player dock in the Windows production candidate. Production screensaver settings use their own file, default to automatic entry off, and require active playback; Stage simulator and Admin remain isolated. The owner reported the Android candidate looked accurate.
-- **Executed evidence:** Full desktop test suite passed after the promotion; synthetic VLC media-cache checks also passed. A focused code review reported no confirmed issue in saver entry, canvas/foreground restoration, remote/group fallback or dock clearance; its final agent turn ended due to usage limits.
-- **Remaining limits:** The updated Windows production UI and saver have not been visually accepted; native scaling, foreground/background idle, fullscreen and multi-monitor transitions, locked desktop and playback continuity remain unverified. The screensaver is Echo-managed and is not registered as a Windows .scr. No release or merge to main.
-- **Next improvement:** Open a fresh isolated production candidate for the owner to verify the video control, floating dock and both screensaver styles while playing, then complete native acceptance before release.
