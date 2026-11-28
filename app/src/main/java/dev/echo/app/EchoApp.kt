@@ -911,7 +911,7 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
             } }
         }
         }
-        item { SettingsSectionHeader("Library & storage", "History, offline music and backups", "library" in expanded) { toggle("library") } }
+        item { SettingsSectionHeader("Library & storage", "History, offline music and backups", "library" in expanded, tag = "library") { toggle("library") } }
         if ("library" in expanded) {
         item { OutlinedButton(onClick = openHistory) { Text("Listening history") } }
         item { OfflineSettingsSection(vm) }
@@ -952,9 +952,9 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
         dismissButton = { TextButton(onClick = { deleteSpotifyArchives = false }) { Text("Cancel") } })
 }
 
-@Composable private fun SettingsSectionHeader(title: String, summary: String, expanded: Boolean, onClick: () -> Unit) {
+@Composable private fun SettingsSectionHeader(title: String, summary: String, expanded: Boolean, tag: String = title.lowercase().replace(" & ", "-").replace(" ", "-"), onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
-        .clickable(role = Role.Button, onClick = onClick).testTag("settings-section-${title.lowercase().replace(" & ", "-").replace(" ", "-")}").padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        .clickable(role = Role.Button, onClick = onClick).testTag("settings-section-$tag").padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleLarge)
             Text(summary, style = MaterialTheme.typography.bodySmall)

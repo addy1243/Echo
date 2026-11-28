@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.blur
 
 /** Muted picture layer. Echo's service player owns audio and the queue. */
 @Composable
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun StageCinema(
     track: Track?,
     occurrenceKey: String?,

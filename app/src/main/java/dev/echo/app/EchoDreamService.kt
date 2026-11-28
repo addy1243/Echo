@@ -91,6 +91,7 @@ class EchoDreamService : DreamService() {
         super.onDetachedFromWindow()
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun connectToPlaybackSession() {
         if (controller != null || controllerFuture != null) return
         if (!attached) return
