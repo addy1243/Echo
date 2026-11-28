@@ -50,11 +50,11 @@ internal fun StageBufferTracker(status: StageBufferStatus, modifier: Modifier = 
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .48f))
             .padding(14.dp)
-            .semantics { contentDescription = "Stage media cache: five queue positions for audio and video" },
+            .semantics { contentDescription = "Media cache: five queue positions for audio and video" },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("STAGE CACHE", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+            Text("MEDIA CACHE", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.1.sp)
             Spacer(Modifier.weight(1f))
             Text("AUDIO · VIDEO CACHE", style = MaterialTheme.typography.labelSmall,

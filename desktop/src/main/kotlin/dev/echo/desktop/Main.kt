@@ -162,6 +162,9 @@ internal fun desktopDataDirectory(stagingMode: Boolean, localAppData: String?, u
         else base.resolve("EchoMusic")
 }
 
+internal fun desktopScreensaverPreferencesPath(libraryFile: java.nio.file.Path, stagingMode: Boolean): java.nio.file.Path =
+    libraryFile.resolveSibling(if (stagingMode) "stage-screensaver.json" else "screensaver.json")
+
 internal fun launchDesktop(stagingMode: Boolean) = application {
     val dataDirectory = remember(stagingMode) {
         desktopDataDirectory(stagingMode, System.getenv("LOCALAPPDATA"), System.getProperty("user.home"),
@@ -178,7 +181,7 @@ internal fun launchDesktop(stagingMode: Boolean) = application {
     var stageSaverMode by stageSaverModeState
     var stageSaverWindowRequest by remember { mutableStateOf<StageSaverWindowRequest?>(null) }
     fun enterStageSaver(mode: StageSaverMode) {
-        if (!stagingMode || stageSaverMode != null) return
+        if (stageSaverMode != null) return
         if (mode == StageSaverMode.MAIN_WINDOW) {
             stageSaverWindowRequest = StageSaverWindowRequest(windowVisible, StageForegroundWindow.captureExternal())
             windowVisible = true
@@ -361,7 +364,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     val stageSimulator = remember(stagingMode) { if (stagingMode) StageConnectedPlayback() else null }
     var stageLiveLocal by remember(stagingMode) { mutableStateOf(false) }
     val stageScreensaverPreferences = remember(stagingMode, store.file) {
-        if (stagingMode) StageScreensaverPreferences(store.file.resolveSibling("stage-screensaver.json")) else null
+        StageScreensaverPreferences(desktopScreensaverPreferencesPath(store.file, stagingMode))
     }
     val connectedPlayback: DesktopConnectedPlaybackBackend = remember(stagingMode) {
         stageSimulator ?: DesktopConnectedPlayback(store, google, player)
@@ -589,7 +592,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     val presentedDuration = presentation.durationMs
     val stageSaverCanvas = remember(player) { java.awt.Canvas() }
     val localFocusedVideo = desktopLocalVideoEligible(stagingMode, stageLiveLocal, remoteFocused, focusedGroup != null)
-    val localStageVideo = stagingMode && stageLiveLocal && !remoteFocused && focusedGroup == null
+    val localStageVideo = (!stagingMode || stageLiveLocal) && !remoteFocused && focusedGroup == null
     var focusedVideoRequested by remember { mutableStateOf(false) }
     var focusedVideoAttemptedOccurrence by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(localFocusedVideo, focusedVideoRequested, stageSaverMode) {
@@ -643,7 +646,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         reconnecting = presentation.reconnecting,
     )
     fun startStageScreensaver() {
-        if (!stagingMode || currentStageSaverMode() != null || !stageSaverCanvasRestored ||
+        if (currentStageSaverMode() != null || !stageSaverCanvasRestored ||
             !windowsInputDesktopInteractive() || !stageSaverPlaybackReady) return
         restoreVideoFullscreenOccurrence = playback.occurrence.takeIf { stageVideoView && videoFullscreen }
         onExitVideoFullscreen()
@@ -1162,12 +1165,12 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         }
     }
     var stageDockHeightPx by remember { mutableIntStateOf(0) }
-    val stageDockInset = if (stagingMode && !fullPlayerOnScreen) {
+    val stageDockInset = if (!fullPlayerOnScreen) {
         with(LocalDensity.current) { stageDockHeightPx.toDp() }
     } else 0.dp
-    val stageAdminGap = 12.dp
-    val stageBrowseInset = if (stagingMode && !fullPlayerOnScreen) {
-        stageDockInset + stageAdminGap + 56.dp + 4.dp
+    val stageAdminGap = if (stagingMode) 12.dp else 0.dp
+    val stageBrowseInset = if (!fullPlayerOnScreen) {
+        stageDockInset + 16.dp + (if (stagingMode) stageAdminGap + 56.dp + 4.dp else 0.dp)
     } else 0.dp
     val stageListPadding = PaddingValues(bottom = stageBrowseInset)
 
@@ -1274,7 +1277,8 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                                     }
                                 }
                                 stageScreensaverPreferences?.let {
-                                    StageScreensaverSettings(it, !stageSaverActive && stageSaverCanvasRestored && stageSaverPlaybackReady, ::startStageScreensaver)
+                                    StageScreensaverSettings(it, !stageSaverActive && stageSaverCanvasRestored && stageSaverPlaybackReady,
+                                        ::startStageScreensaver, stagingMode)
                                 }
                             },
                             onImport = { importInitialFilePicker = true; showImport = true },
@@ -1468,9 +1472,8 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     )
                 }
             }
-            if (!stagingMode) dockFooter(Modifier)
         }
-        if (stagingMode && !fullPlayerOnScreen) {
+        if (!fullPlayerOnScreen) {
             dockFooter(Modifier.align(Alignment.BottomCenter).onSizeChanged { stageDockHeightPx = it.height })
         }
         if (stagingMode) FloatingActionButton(
@@ -1534,7 +1537,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         },
         confirmButton = { TextButton(onClick = { showStageAdmin = false }) { Text("Done") } },
     )
-    if (stagingMode) StageCinemaWindow(
+    StageCinemaWindow(
         ownerScreenBounds = ownerScreenBounds,
         active = stageCinemaActive,
         track = presentedTrack,
@@ -1646,7 +1649,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             videoSurfaceMounted = playback.videoMode || playback.videoLoading || !stageSaverCanvasRestored,
             videoSurfaceReturning = !stageSaverCanvasRestored,
             stageCinemaActive = stageCinemaActive,
-            stageSaverAvailable = stagingMode && stageSaverCanvasRestored,
+            stageSaverAvailable = stageSaverCanvasRestored,
             stageSaverPlaybackReady = stageSaverPlaybackReady,
             onStartStageSaver = ::startStageScreensaver,
             videoError = when {
@@ -1927,7 +1930,7 @@ private fun DesktopFullPlayer(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 18.dp)) {
                         OutlinedButton(enabled = track != null, onClick = onToggleFavorite) { Text(if (liked) "♥ Liked" else "♡ Like") }
                         OutlinedButton(enabled = track != null, onClick = onAddToPlaylist) { Text("＋ Playlist") }
-                        if (stageSaverAvailable && !remoteMode && !group && track?.provider == "youtube") OutlinedButton(
+                        if (showFocusedVideoControl(videoEnabled, remoteMode, group, track)) OutlinedButton(
                             enabled = videoEnabled && localAvailable && !localLoading && !videoLoading,
                             onClick = onToggleVideo,
                         ) { Text(when { videoLoading -> "Switching…"; videoMode -> "Show artwork"; else -> "Show video" }) }

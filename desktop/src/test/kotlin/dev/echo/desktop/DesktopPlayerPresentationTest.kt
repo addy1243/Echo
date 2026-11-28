@@ -13,6 +13,16 @@ class DesktopPlayerPresentationTest {
     private fun device(id: String, enabled: Boolean = true) = ConnectedDevice(id, id, "session", 1,
         ConnectedPlayerSnapshot("youtube:abcdefghijk", "Song", "Artist", true, 1000, 90000, "1", "2"), enabled)
 
+    @Test fun focusedVideoControlIsAvailableForEligibleLocalYoutubePlaybackWithoutStageSaver() {
+        val track = Track("youtube:abcdefghijk", "Song", "Artist", provider = "youtube")
+        assertTrue(showFocusedVideoControl(videoEnabled = true, remoteMode = false, group = false, track = track))
+        assertFalse(showFocusedVideoControl(videoEnabled = false, remoteMode = false, group = false, track = track))
+        assertFalse(showFocusedVideoControl(videoEnabled = true, remoteMode = true, group = false, track = track))
+        assertFalse(showFocusedVideoControl(videoEnabled = true, remoteMode = false, group = true, track = track))
+        assertFalse(showFocusedVideoControl(videoEnabled = true, remoteMode = false, group = false,
+            track = track.copy(provider = "spotify")))
+    }
+
     @Test fun remoteSelectionFreezesOnDisconnectAndDoesNotFallBackToAnotherDevice() {
         val selected = device("remote")
         assertFalse(selectedRemotePlayer("remote", listOf(selected), null)!!.reconnecting)

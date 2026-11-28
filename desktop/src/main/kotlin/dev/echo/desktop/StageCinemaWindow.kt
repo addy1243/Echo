@@ -169,7 +169,7 @@ internal fun StageCinemaWindow(
         )
         Window(
             onCloseRequest = onInteraction,
-            title = "Echo Stage Cinema",
+            title = "Echo Cinema",
             state = state,
             undecorated = true,
             resizable = false,

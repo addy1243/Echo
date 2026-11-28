@@ -46,7 +46,7 @@ internal data class StageScreensaverConfig(
     val style: StageScreensaverStyle = StageScreensaverStyle.CINEMA,
 )
 
-/** Stage-only settings live in their own file; normal Echo preferences are never opened here. */
+/** Screensaver settings live apart from normal Echo preferences and Stage settings stay isolated. */
 internal class StageScreensaverPreferences(private val file: Path) {
     private val loaded = read()
     private val initial = loaded.first
@@ -71,7 +71,7 @@ internal class StageScreensaverPreferences(private val file: Path) {
                 style = runCatching { StageScreensaverStyle.valueOf(json.optString("style", "CINEMA")) }
                     .getOrDefault(StageScreensaverStyle.CINEMA),
             ) to null
-        }.getOrElse { StageScreensaverConfig() to "Stage screensaver settings are damaged; the file was preserved." }
+        }.getOrElse { StageScreensaverConfig() to "Screensaver settings are damaged; the file was preserved." }
     }
 
     private fun update(idleMinutes: Int = this.idleMinutes, automatic: Boolean = this.automatic,
@@ -96,15 +96,16 @@ internal class StageScreensaverPreferences(private val file: Path) {
             } finally { Files.deleteIfExists(temporary) }
             this.idleMinutes = idleMinutes; this.automatic = automatic; this.style = style; error = null
         } catch (_: Exception) {
-            error = "Stage screensaver settings could not be saved. The previous file was preserved."
+            error = "Screensaver settings could not be saved. The previous file was preserved."
         }
     }
 }
 
 @Composable
-internal fun StageScreensaverSettings(preferences: StageScreensaverPreferences, canStart: Boolean, onStart: () -> Unit) {
+internal fun StageScreensaverSettings(preferences: StageScreensaverPreferences, canStart: Boolean, onStart: () -> Unit,
+    stageMode: Boolean = true) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Stage screensaver", style = MaterialTheme.typography.titleMedium)
+        Text(if (stageMode) "Stage screensaver" else "Screensaver", style = MaterialTheme.typography.titleMedium)
         Text("Show the playing song full screen.",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

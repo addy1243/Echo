@@ -6,6 +6,15 @@ import org.junit.Test
 import java.nio.file.Files
 
 class StageScreensaverTest {
+    @Test fun productionAndStageScreensaverSettingsUseSeparateFiles() {
+        val library = java.nio.file.Path.of("C:/EchoMusic/library.json")
+        assertEquals(java.nio.file.Path.of("C:/EchoMusic/screensaver.json"),
+            desktopScreensaverPreferencesPath(library, stagingMode = false))
+        assertEquals(java.nio.file.Path.of("C:/EchoMusic/stage-screensaver.json"),
+            desktopScreensaverPreferencesPath(library, stagingMode = true))
+        assertFalse(StageScreensaverConfig().automatic)
+    }
+
     @Test fun screensaverRequiresAPlayingFocusedTrack() {
         assertTrue(stageScreensaverPlaybackReady(hasTrack = true, playing = true, reconnecting = false))
         assertFalse(stageScreensaverPlaybackReady(hasTrack = false, playing = true, reconnecting = false))
