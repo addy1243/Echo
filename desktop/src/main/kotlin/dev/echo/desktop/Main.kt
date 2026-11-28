@@ -1603,7 +1603,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             DesktopFullPlayer(Modifier.fillMaxWidth(),
             playerOpen = fullPlayerOpen,
             stageBufferStatus = stageBufferStatus.takeIf {
-                (!stagingMode || stageLiveLocal) && preferences.mediaCachingEnabled && !remoteFocused && focusedGroup == null &&
+                stagingMode && stageLiveLocal && preferences.mediaCachingEnabled && !remoteFocused && focusedGroup == null &&
                     stageSaverMode == null
             },
             track = presentedTrack, title = presentedTitle, artist = presentedArtist,
