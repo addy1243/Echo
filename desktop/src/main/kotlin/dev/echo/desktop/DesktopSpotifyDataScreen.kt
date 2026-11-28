@@ -155,14 +155,13 @@ internal fun DesktopSpotifySettingsPage(
     onBrowse: () -> Unit,
     onDelete: () -> Unit,
     bottomInset: Dp = 0.dp,
-    leadingContent: @Composable () -> Unit = {},
+    afterBehavior: @Composable () -> Unit = {},
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     var customAccent by remember { mutableStateOf(preferences.customAccent) }
     LaunchedEffect(preferences.customAccent) { customAccent = preferences.customAccent }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp).padding(bottom = bottomInset),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        leadingContent()
         Text("Settings", style = MaterialTheme.typography.headlineMedium)
         preferences.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Appearance", style = MaterialTheme.typography.titleLarge)
@@ -197,6 +196,7 @@ internal fun DesktopSpotifySettingsPage(
                 Text("When off, closing the window quits Echo.", style = MaterialTheme.typography.bodySmall)
             }
         }
+        afterBehavior()
         Text("Keyboard shortcuts", style = MaterialTheme.typography.titleMedium)
         Text("Space · Play / pause    Ctrl + Right / Left · Next / previous")
         Text("Ctrl + Shift + Right / Left · Seek 10 seconds")

@@ -21,7 +21,7 @@ Keep dependencies pointing toward domain contracts. Platform state crosses throu
 
 **Android playback:** Compose screen and ViewModel → MediaController → Media3 service → library/source resolver → local file, cached audio, or provider stream. The service resolves stable library IDs again and does not trust a URL supplied by the UI. It owns the queue, player, audio focus, notification, repeat/shuffle traversal, queue restoration, sleep timer, and connected-playback sessions after a foreground start. Activity backgrounding must not stop its connected session; when the local Keep Echo available setting is disabled, task removal requests service shutdown only after playback pauses or ends. Process/service termination ends participation and needs runtime acceptance.
 
-**Windows media preparation candidate:** A persisted, default-off Windows setting enables a five-position, local-playback temporary audio/video cache with an audio-only choice. One worker prioritizes +1 and +2 over the current and previous positions and retains relevant work across window changes. Audio and video use separate process-local caches with 100 MiB and 200 MiB caps and pinned file leases. Abrupt termination can leave old temporary directories, so the limit is not cumulative across crashes.
+**Windows media preparation candidate:** A persisted Windows setting enables a five-position, local-playback temporary media cache by default in audio-only mode; stored choices remain unchanged. One worker prioritizes +1 and +2 over the current and previous positions and retains relevant work across window changes. Audio and video use separate process-local caches with 100 MiB and 200 MiB caps and pinned file leases. Abrupt termination can leave old temporary directories, so the limit is not cumulative across crashes.
 
 The loopback relays tee the current audio and video streams into bounded asynchronous capture workers. Complete coverage, matching representation, MIME, and, for multiple responses, a strong consistent ETag are required before publication. A relay adopts only its own exact pinned capture for future requests without restarting VLC. Captures and speculative downloads share their respective quotas. Offline, group, setting changes and queue transitions preserve their separate playback boundaries.
 
@@ -89,7 +89,7 @@ The Gradle root includes all five modules. The desktop app includes selected fil
 
 Android targets API 36, minimum API 26, and Java/Kotlin 17 bytecode. The Windows desktop runtime is packaged with the project's GPL Temurin JDK 21 distribution. Use the [Windows shipping skill](../.agents/skills/echo-windows-shipping/SKILL.md) for versioning, packaging, and installer acceptance.
 
-Android and Windows position the compact player above browse content, measuring it for trailing scroll clearance. Windows Stage reserves additional space for its Admin control.
+Windows Settings displays Media cache and Screensaver below Behavior. Android and Windows position the compact player above browse content, measuring it for trailing scroll clearance. Windows Stage reserves additional space for its Admin control.
 
 ## Android system dream and backup matching
 

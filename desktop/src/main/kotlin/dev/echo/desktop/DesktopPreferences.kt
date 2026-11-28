@@ -27,7 +27,7 @@ internal class DesktopPreferences(
 ) {
     private data class Appearance(
         val theme: DesktopThemeMode, val accent: String, val closeToTray: Boolean,
-        val stageVideoCachingEnabled: Boolean = true, val mediaCachingEnabled: Boolean = false,
+        val stageVideoCachingEnabled: Boolean = false, val mediaCachingEnabled: Boolean = true,
     )
     private data class Loaded(val appearance: Appearance, val error: String?)
 
@@ -75,7 +75,7 @@ internal class DesktopPreferences(
         val mode = runCatching { DesktopThemeMode.valueOf(source.optString("theme", "DARK")) }.getOrDefault(DesktopThemeMode.DARK)
         val accent = source.optString("accent", "").takeIf { it.isBlank() || it.matches(Regex("#[0-9a-fA-F]{6}")) }.orEmpty()
         return Loaded(Appearance(mode, accent, source.optBoolean("closeToTray", true),
-            source.optBoolean("stageVideoCachingEnabled", true), source.optBoolean("mediaCachingEnabled", false)), loadError)
+            source.optBoolean("stageVideoCachingEnabled", false), source.optBoolean("mediaCachingEnabled", true)), loadError)
     }
 
     private fun update(

@@ -1257,7 +1257,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     if (page == "Settings") {
                         DesktopSpotifySettingsPage(preferences, bottomInset = stageBrowseInset,
                             onTextInputFocusChanged = { textInputFocused = it },
-                            leadingContent = {
+                            afterBehavior = {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Media cache", style = MaterialTheme.typography.titleMedium)
                                     Row(verticalAlignment = Alignment.CenterVertically) {

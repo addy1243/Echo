@@ -2,6 +2,13 @@
 
 Keep the three most recent completed work sessions only. Add a concise entry after a session is complete, including its date, what changed, executed evidence, and the next improvement. Do not copy proposed or failed checks as if they passed.
 
+## 2026-11-28 — Windows cache settings defaults and order
+
+- Moved Media cache and Screensaver below the Behavior controls in Windows Settings. New or legacy profiles without cache choices default to media preparation on and Audio only; explicit saved choices remain unchanged.
+- **Executed evidence:** Full desktop unit suite passed, including preference defaults, saved-choice and failed-write tests. Independent review checked startup ordering and found no confirmed regression; no visual acceptance was run.
+- **Remaining limits:** Actual Windows Settings layout and cache behavior with the new defaults still need owner verification. No release or merge to main.
+- **Next improvement:** Open a fresh isolated production preview for the owner to check the layout and defaults, then continue native release acceptance.
+
 ## 2026-11-28 — Windows production feature parity
 
 - Exposed the focused local YouTube video control, Cinema/Ambient screensaver and measured floating player dock in the Windows production candidate. Production screensaver settings use their own file, default to automatic entry off, and require active playback; Stage simulator and Admin remain isolated. The owner reported the Android candidate looked accurate.
@@ -15,10 +22,3 @@ Keep the three most recent completed work sessions only. Add a concise entry aft
 - **Executed evidence:** Focused StagePreparationTest passed, including a deterministic suspension/resume-during-cleanup regression. The normal Android debug app assembled for an emulator preview. Independent review checked priority, cancellation and avoidance of tight retry loops.
 - **Remaining limits:** The original transfer exception was not retained; real recurrence and longer network/video acceptance remain unverified. No release or merge to main.
 - **Next improvement:** Verify the candidate on Windows and the emulator, and investigate repeated cache failures without exposing resolved URLs or personal library data.
-
-## 2026-11-28 — Prevent empty Standby
-
-- Promoted focused Windows video and audio/video caching to production mode, retaining audio-only playback and connected-device guards. Guarded Android foreground Standby and Windows Stage screensaver entry against empty, paused or reconnecting playback; disabled manual controls with an explanation. Android system Dream exits when its local session has no actively playing song or cannot connect; its preview also exits without playback.
-- **Executed evidence:** Desktop suite, Android debug compilation, and focused Standby/player unit tests passed. Stage app and instrumentation APK assembled. The desktop suite and synthetic VLC cache checks passed; a muted VLC check using the production video-capable player passed generated-audio queue and offline-audio flows and live YouTube audio/seek. A real-source native video check decoded a frame, retained the occurrence across audio/video/audio switches and observed no non-playing state in 20 one-second samples. Five targeted Stage UI tests passed on a dedicated read-only emulator, covering no-playback manual/automatic blocking and active-fixture entry, touch and accessibility exit. The emulator was shut down. The combined candidate includes published 0.2.7.1 fixes; desktop tests, VLC cache checks, Android targeted tests and Stage APK assembly passed on the combined tree. The same five Stage UI tests passed on the combined candidate in a dedicated read-only emulator; an independent merge review found no actionable regression.
-- **Remaining limits:** Natural system Dream and no-session preview, native Windows screensaver behavior, longer and weak-network video continuity, sub-second buffering and complete production acceptance are unverified. Production-video integration is a candidate pending native acceptance; no release or merge to main.
-- **Next improvement:** Verify Windows app UI, connected Move and weak-network video, and natural Android system Dream behavior on the combined commit.
