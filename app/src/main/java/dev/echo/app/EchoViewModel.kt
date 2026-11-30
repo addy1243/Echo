@@ -519,7 +519,7 @@ class EchoViewModel @Inject constructor(
             library.upsertTracks(androidStageTracks.filter { it.id !in existing })
             if (library.playlists.first().none { it.id == "android-stage-mix" })
                 library.importPlaylist("android-stage-mix", "Stage Mix · Silent demos", androidStageTracks)
-        } else viewModelScope.launch { updater.check(manual = false) }
+        }
         viewModelScope.launch {
             googleAccounts.email.collect { email -> connectedPlaybackEnabled.value = !BuildConfig.STAGING && email != null && firebaseConfigured }
         }
@@ -789,6 +789,7 @@ class EchoViewModel @Inject constructor(
         library.importPlaylist(java.util.UUID.randomUUID().toString(), "Echo discovery · ${java.time.LocalDate.now()}", discoveryResults)
     }
     fun checkUpdates() { if (!BuildConfig.STAGING) runAction { updater.check(manual = true)?.let { message = it } } }
+    fun checkUpdatesOnForeground() { if (!BuildConfig.STAGING) viewModelScope.launch { updater.check(manual = false, bypassAutomaticCooldown = true) } }
     fun downloadUpdate(release: UpdateRelease) { try { dev.echo.app.update.UpdateDownloadService.start(context, release) } catch (error: Exception) { message = error.message ?: "Could not start update download" } }
     fun cancelUpdate() { dev.echo.app.update.UpdateDownloadService.cancel(context) }
     fun playFromSearch(query: String) = runAction {

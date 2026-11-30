@@ -4,10 +4,10 @@ Keep the three most recent completed work sessions only. Add a concise entry aft
 
 ## 2026-11-30 — Android updater release-list discovery
 
-- Android updater discovery now scans recent published releases and selects the highest newer APK, handling the Windows-only v0.2.9.1 release ahead of Android v0.2.9.
-- **Executed evidence:** `:app:testDebugUnitTest --tests dev.echo.app.update.UpdateReleaseTest` passed; `:app:assembleDebugAndroidTest` passed, including the regression test for a newer Windows-only release.
-- **Remaining limits:** Live Android emulator discovery/download and installer handoff were not run; no device data or releases were touched.
-- **Next improvement:** Run focused live updater acceptance on a dedicated emulator when the Android update path is next validated.
+- Android 0.2.7.1 checked only the latest release and missed the Android APK when v0.2.9.1 was Windows-only. With owner authorization, added the identical signed v0.2.9 APK and a separate checksum to v0.2.9.1 without replacing assets. A source fix for discovery across releases is in progress.
+- **Executed evidence:** Public latest-release APK metadata and downloaded SHA-256 match the published v0.2.9 APK; the owner reported Android 0.2.7.1 now shows an update. The full Android app unit suite and release lint passed, including JVM release-list and foreground-cooldown regressions; Android instrumentation tests compiled. Independent review covered updater selection, lifecycle, and validation.
+- **Remaining limits:** The source fix is unpublished. A newly created dedicated emulator could not boot because the system image required more free disk space; instrumentation, emulator discovery/download, and installer handoff were not run. The owner’s phone was not accessed.
+- **Next improvement:** Verify foreground and release-list discovery on a dedicated emulator, decide whether to add opt-in update notifications, and ship only when explicitly authorized.
 
 ## 2026-11-29 — Published Stage tracker correction
 
@@ -22,4 +22,3 @@ Keep the three most recent completed work sessions only. Add a concise entry aft
 - **Executed evidence:** Signed APK, MSI identity, corresponding source CRC/commit, checksums and public downloads passed. Installed 0.2.8 discovered 0.2.9, cancelled and retried its download, verified and launched its installer; installer log returned 0. The 0.2.9 installed executable was observed and library/credential hashes matched immediately after install.
 - **Remaining limits:** Start-menu relaunch and installed-version UI were not independently checked. The owner reported UI and emulator acceptance completed without detailed evidence. One preparation failure appeared after restart; recovery is unknown. The tracker correction passed focused and full desktop tests and independent review. The owner confirmed the panel is absent in normal and fullscreen production preview; Stage visual acceptance was not repeated. The patch is not published.
 - **Next improvement:** Review and test the tracker fix, verify it in Stage and production, then prepare an immutable follow-up release if authorized.
-

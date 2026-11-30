@@ -55,6 +55,18 @@ class UpdateParsingTest {
         assertEquals(3L, parseReleases(JSONArray().put(windowsOnly).put(release()).toString(), 2)!!.versionCode)
     }
 
+    @Test fun githubMetadataIgnoresMalformedAssetsAndReleasesButKeepsStrictValidation() {
+        val malformedAsset = release(4).apply {
+            getJSONArray("assets").getJSONObject(0).put("digest", JSONObject.NULL)
+        }
+        val malformedRelease = JSONObject().put("tag_name", "v0.2.10").put("name", "Echo 0.2.10")
+            .put("draft", false).put("prerelease", false)
+            .put("assets", JSONArray().put(JSONObject().put("name", "EchoMusic-5.apk").put("state", "uploaded")))
+
+        assertEquals(3L, parseReleases(JSONArray().put(malformedAsset).put(malformedRelease).put(release()).toString(), 2)!!.versionCode)
+        assertThrows(IllegalArgumentException::class.java) { parseRelease(malformedAsset.toString(), 2) }
+    }
+
     @Test fun updateFileProviderExposesOnlyThePrivateUpdateDirectory() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", File(context.filesDir, "updates/pending.apk"))

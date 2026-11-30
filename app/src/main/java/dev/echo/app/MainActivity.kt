@@ -16,6 +16,10 @@ class MainActivity : ComponentActivity() {
         super.onUserInteraction()
         standbyClock.recordInteraction(android.os.SystemClock.elapsedRealtime())
     }
+    override fun onStart() {
+        super.onStart()
+        model.checkUpdatesOnForeground()
+    }
     override fun onResume() {
         super.onResume()
         updateStandbyForeground()

@@ -85,7 +85,7 @@ Shared seeking stages slider movement in the UI and submits once on release. The
 
 ## Release update discovery
 
-Android scans the recent published GitHub Releases list for the highest newer APK, so a newer Windows-only release cannot hide an Android package from the preceding release. It verifies size, digest, package, SDK, and installed signer before private staging and a user-confirmed Android installer handoff. Windows checks releases independently for an MSI and starts the normal interactive Windows Installer after its own identity checks.
+An unpublished Android updater fix scans up to 100 recent GitHub releases for the highest valid newer APK, so a Windows-only release cannot hide an Android package. On activity start it checks at most once per five minutes, honoring GitHub rate-limit cooldowns and preserving staged updates; manual checks bypass the short interval. It verifies size, digest, package, SDK, and installed signer before private staging and a user-confirmed Android installer handoff. Windows checks releases independently for an MSI and starts the normal interactive Windows Installer after its own identity checks.
 
 ## Build topology
 

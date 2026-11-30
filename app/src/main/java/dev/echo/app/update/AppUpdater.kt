@@ -62,7 +62,8 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
             chain.proceed(chain.request())
         }.build()
 
-    suspend fun check(manual: Boolean): String? = mutex.withLock { withContext(Dispatchers.IO) {
+    suspend fun check(manual: Boolean, bypassAutomaticCooldown: Boolean = false): String? = mutex.withLock { withContext(Dispatchers.IO) {
+        if (!manual && mutableStatus.value is UpdateStatus.Downloading) return@withContext null
         if (!manual) {
             if (apk.exists()) {
                 try {
@@ -70,23 +71,26 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
                     val version = PackageInfoCompat.getLongVersionCode(info)
                     if (version > installedVersion()) {
                         verifyIdentity(info, version)
-                        mutableStatus.value = UpdateStatus.Ready(UpdateRelease(version, info.versionName ?: version.toString(), "", apk.length(), "", "Previously downloaded update"))
+                        if (mutableStatus.value !is UpdateStatus.Ready) {
+                            mutableStatus.value = UpdateStatus.Ready(UpdateRelease(version, info.versionName ?: version.toString(), "", apk.length(), "", "Previously downloaded update"))
+                        }
                         return@withContext null
                     }
                     apk.delete()
                 } catch (_: Exception) { apk.delete() }
             }
             val elapsed = System.currentTimeMillis() - preferences.getLong("last_check", 0)
-            if (elapsed in 0 until TimeUnit.HOURS.toMillis(24)) return@withContext null
+            if (shouldSkipAutomaticCheck(elapsed, bypassAutomaticCooldown)) return@withContext null
         }
         if (System.currentTimeMillis() < preferences.getLong("retry_after", 0)) {
             if (manual) mutableStatus.value = UpdateStatus.Failed("GitHub's request limit was reached. Please try again later.")
             return@withContext null
         }
+        val previousStatus = mutableStatus.value
         mutableStatus.value = UpdateStatus.Checking
         preferences.edit().putLong("last_check", System.currentTimeMillis()).apply()
         try {
-            val release = client.newCall(Request.Builder().url("https://api.github.com/repos/$UPDATE_REPOSITORY/releases?per_page=20")
+            val release = client.newCall(Request.Builder().url("https://api.github.com/repos/$UPDATE_REPOSITORY/releases?per_page=100")
                 .header("Accept", "application/vnd.github+json").header("User-Agent", "EchoMusic-Updater")
                 .header("X-GitHub-Api-Version", "2022-11-28").build()).useCancellable { response ->
                 if (response.code == 404) return@useCancellable null
@@ -100,7 +104,8 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
             if (manual && release == null) "No newer public APK is available on GitHub Releases." else null
         } catch (cancelled: CancellationException) { mutableStatus.value = UpdateStatus.Idle; throw cancelled }
         catch (error: Exception) {
-            mutableStatus.value = if (manual) UpdateStatus.Failed(error.message ?: "Could not check for updates") else UpdateStatus.Idle
+            mutableStatus.value = if (manual) UpdateStatus.Failed(error.message ?: "Could not check for updates")
+            else (previousStatus as? UpdateStatus.Available ?: UpdateStatus.Idle)
             null
         }
     } }
@@ -166,8 +171,10 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
 
     private fun requireResponse(response: Response) {
         if (response.code == 429 || response.code == 403 && response.header("X-RateLimit-Remaining") == "0") {
-            val until = response.header("X-RateLimit-Reset")?.toLongOrNull()?.times(1000)
-                ?: (System.currentTimeMillis() + (response.header("Retry-After")?.toLongOrNull() ?: 3600) * 1000)
+            val until = response.header("Retry-After")?.toLongOrNull()?.let { seconds ->
+                System.currentTimeMillis() + seconds * 1000
+            } ?: response.header("X-RateLimit-Reset")?.toLongOrNull()?.times(1000)
+                ?: (System.currentTimeMillis() + 3600 * 1000)
             preferences.edit().putLong("retry_after", until).apply()
             throw IOException("GitHub's request limit was reached. Please try again later.")
         }
@@ -195,17 +202,26 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
     }
 }
 
+internal fun shouldSkipAutomaticCheck(elapsedMillis: Long, bypassAutomaticCooldown: Boolean): Boolean =
+    elapsedMillis in 0 until if (bypassAutomaticCooldown) TimeUnit.MINUTES.toMillis(5) else TimeUnit.HOURS.toMillis(24)
+
 internal fun parseRelease(json: String, installedVersion: Long): UpdateRelease? {
-    val release = JSONObject(json)
+    return parseRelease(JSONObject(json), installedVersion, tolerateMalformedAssets = false)
+}
+
+private fun parseRelease(release: JSONObject, installedVersion: Long, tolerateMalformedAssets: Boolean): UpdateRelease? {
     if (release.optBoolean("draft") || release.optBoolean("prerelease")) return null
     val assets = release.getJSONArray("assets")
-    val candidates = (0 until assets.length()).mapNotNull { index ->
+    fun candidate(index: Int): UpdateRelease? {
         val asset = assets.getJSONObject(index)
-        val version = updateVersion(asset.optString("name")) ?: return@mapNotNull null
-        if (version <= installedVersion || asset.optString("state") != "uploaded") return@mapNotNull null
-        UpdateRelease(version, release.optString("name").ifBlank { release.getString("tag_name") }.take(100),
+        val version = updateVersion(asset.optString("name")) ?: return null
+        if (version <= installedVersion || asset.optString("state") != "uploaded") return null
+        return UpdateRelease(version, release.optString("name").ifBlank { release.getString("tag_name") }.take(100),
             asset.getString("browser_download_url"), asset.getLong("size"), asset.optString("digest").removePrefix("sha256:"),
             release.optString("body").takeIf { it != "null" }.orEmpty().take(3000)).also(::validateRelease)
+    }
+    val candidates = (0 until assets.length()).mapNotNull { index ->
+        if (tolerateMalformedAssets) runCatching { candidate(index) }.getOrNull() else candidate(index)
     }
     return candidates.maxByOrNull(UpdateRelease::versionCode)
 }
@@ -213,7 +229,9 @@ internal fun parseRelease(json: String, installedVersion: Long): UpdateRelease? 
 internal fun parseReleases(json: String, installedVersion: Long): UpdateRelease? {
     val releases = JSONArray(json)
     return (0 until releases.length()).asSequence()
-        .mapNotNull { index -> parseRelease(releases.getJSONObject(index).toString(), installedVersion) }
+        .mapNotNull { index -> runCatching {
+            parseRelease(releases.getJSONObject(index), installedVersion, tolerateMalformedAssets = true)
+        }.getOrNull() }
         .maxByOrNull(UpdateRelease::versionCode)
 }
 
