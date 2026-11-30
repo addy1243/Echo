@@ -34,6 +34,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Call
 import okhttp3.Callback
+import org.json.JSONArray
 import org.json.JSONObject
 
 sealed interface UpdateStatus {
@@ -85,7 +86,7 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
         mutableStatus.value = UpdateStatus.Checking
         preferences.edit().putLong("last_check", System.currentTimeMillis()).apply()
         try {
-            val release = client.newCall(Request.Builder().url("https://api.github.com/repos/$UPDATE_REPOSITORY/releases/latest")
+            val release = client.newCall(Request.Builder().url("https://api.github.com/repos/$UPDATE_REPOSITORY/releases?per_page=20")
                 .header("Accept", "application/vnd.github+json").header("User-Agent", "EchoMusic-Updater")
                 .header("X-GitHub-Api-Version", "2022-11-28").build()).useCancellable { response ->
                 if (response.code == 404) return@useCancellable null
@@ -93,7 +94,7 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
                 val source = (response.body ?: error("Empty release response")).source()
                 source.request(2_000_001)
                 require(source.buffer.size <= 2_000_000) { "Release response is too large" }
-                parseRelease(source.buffer.readUtf8(), installedVersion())
+                parseReleases(source.buffer.readUtf8(), installedVersion())
             }
             mutableStatus.value = release?.let(UpdateStatus::Available) ?: UpdateStatus.Idle
             if (manual && release == null) "No newer public APK is available on GitHub Releases." else null
@@ -207,6 +208,13 @@ internal fun parseRelease(json: String, installedVersion: Long): UpdateRelease? 
             release.optString("body").takeIf { it != "null" }.orEmpty().take(3000)).also(::validateRelease)
     }
     return candidates.maxByOrNull(UpdateRelease::versionCode)
+}
+
+internal fun parseReleases(json: String, installedVersion: Long): UpdateRelease? {
+    val releases = JSONArray(json)
+    return (0 until releases.length()).asSequence()
+        .mapNotNull { index -> parseRelease(releases.getJSONObject(index).toString(), installedVersion) }
+        .maxByOrNull(UpdateRelease::versionCode)
 }
 
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 0xff) }

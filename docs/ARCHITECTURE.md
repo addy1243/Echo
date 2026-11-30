@@ -83,6 +83,10 @@ Shared seeking stages slider movement in the UI and submits once on release. The
 - If both frontends need behavior, identify the owner module and expose a small stable contract/function. Keep platform permission, credential protection, and lifecycle handling in the platform adapter.
 - Before changing a schema, queue protocol, account payload, updater contract, signing identity, or installer identity, read the corresponding requirements in [docs/IMP.md](IMP.md) and use the focused acceptance checks documented there.
 
+## Release update discovery
+
+Android scans the recent published GitHub Releases list for the highest newer APK, so a newer Windows-only release cannot hide an Android package from the preceding release. It verifies size, digest, package, SDK, and installed signer before private staging and a user-confirmed Android installer handoff. Windows checks releases independently for an MSI and starts the normal interactive Windows Installer after its own identity checks.
+
 ## Build topology
 
 The Gradle root includes all five modules. The desktop app includes selected files from data and app source roots; changing Kotlin visibility, imports, package ownership, or Android-only dependencies can therefore break desktop even when Android compiles. Run relevant checks in both source sets when editing shared files.

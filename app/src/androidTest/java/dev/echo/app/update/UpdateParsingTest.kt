@@ -46,6 +46,15 @@ class UpdateParsingTest {
         assertThrows(IllegalArgumentException::class.java) { parseRelease(invalid.toString(), 2) }
     }
 
+    @Test fun githubMetadataSkipsNewerWindowsOnlyReleaseAndFindsAndroidApk() {
+        val windowsOnly = JSONObject().put("tag_name", "v0.2.9.1").put("name", "Echo 0.2.9.1")
+            .put("draft", false).put("prerelease", false)
+            .put("assets", JSONArray().put(JSONObject().put("name", "EchoMusic-Windows-x64-0.2.10.msi")
+                .put("state", "uploaded").put("size", 123)))
+
+        assertEquals(3L, parseReleases(JSONArray().put(windowsOnly).put(release()).toString(), 2)!!.versionCode)
+    }
+
     @Test fun updateFileProviderExposesOnlyThePrivateUpdateDirectory() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", File(context.filesDir, "updates/pending.apk"))

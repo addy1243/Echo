@@ -2,6 +2,13 @@
 
 Keep the three most recent completed work sessions only. Add a concise entry after a session is complete, including its date, what changed, executed evidence, and the next improvement. Do not copy proposed or failed checks as if they passed.
 
+## 2026-11-30 — Android updater release-list discovery
+
+- Android updater discovery now scans recent published releases and selects the highest newer APK, handling the Windows-only v0.2.9.1 release ahead of Android v0.2.9.
+- **Executed evidence:** `:app:testDebugUnitTest --tests dev.echo.app.update.UpdateReleaseTest` passed; `:app:assembleDebugAndroidTest` passed, including the regression test for a newer Windows-only release.
+- **Remaining limits:** Live Android emulator discovery/download and installer handoff were not run; no device data or releases were touched.
+- **Next improvement:** Run focused live updater acceptance on a dedicated emulator when the Android update path is next validated.
+
 ## 2026-11-29 — Published Stage tracker correction
 
 - Published v0.2.9.1 from 1497ca9: Windows 0.2.10 hides the diagnostic cache tracker outside Stage while preserving production caching and Settings. Android remains 0.2.9/code20.
@@ -16,9 +23,3 @@ Keep the three most recent completed work sessions only. Add a concise entry aft
 - **Remaining limits:** Start-menu relaunch and installed-version UI were not independently checked. The owner reported UI and emulator acceptance completed without detailed evidence. One preparation failure appeared after restart; recovery is unknown. The tracker correction passed focused and full desktop tests and independent review. The owner confirmed the panel is absent in normal and fullscreen production preview; Stage visual acceptance was not repeated. The patch is not published.
 - **Next improvement:** Review and test the tracker fix, verify it in Stage and production, then prepare an immutable follow-up release if authorized.
 
-## 2026-11-29 — 0.2.9 candidate preparation
-
-- PR #2 was merged as ef88295 after the owner reported Windows and Android acceptance completed. Set candidate Android 0.2.9/code20 and Windows 0.2.9; earlier releases and assets remain unchanged.
-- **Executed evidence:** PR data debug/release suites, core, desktop, Android app/playback unit tests, Android release lint and assembly, test APK assembly and independent code review passed. The owner-reported acceptance was not independently observed in this session.
-- **Remaining limits:** This is an unpublished candidate. Exact release packages, corresponding source, public asset checks, interactive updater installation, restart and data preservation have not yet been verified.
-- **Next improvement:** Build and verify from the committed release source, publish only after the required gates, and record the actual installed updater result.
