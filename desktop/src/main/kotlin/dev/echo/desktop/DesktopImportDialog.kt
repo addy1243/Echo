@@ -56,7 +56,10 @@ fun DesktopImportDialog(store: DesktopLibrary, onChanged: () -> Unit, onError: (
                         val count = when {
                             exposed.hasMore -> "At least ${exposed.tracks.size} songs found; more entries remain. Only these will be imported."
                             exposed.total == null -> "${exposed.tracks.size} songs; total unknown. This may be partial."
+<<<<<<< HEAD
                             exposed.total < exposed.tracks.size -> "${exposed.tracks.size} songs exposed; YouTube reported ${exposed.total} while the playlist was loading. Only these previewed songs will be imported."
+=======
+>>>>>>> 1ca9e6beffc1d156799d1369f3b9bd61e7007895
                             exposed.complete -> "${exposed.tracks.size} of ${exposed.total} songs available."
                             else -> "${exposed.tracks.size} of ${exposed.total} songs available. Only these will be imported."
                         }

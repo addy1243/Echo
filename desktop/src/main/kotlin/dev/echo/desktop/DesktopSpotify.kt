@@ -42,7 +42,13 @@ fun desktopSpotifyImport(preview: SpotifyLinkPreview, link: String): DesktopPlay
 
 fun desktopYouTubeImport(preview: YouTubePlaylistPreview, link: String): DesktopPlaylistImport {
     youtubePlaylistId(link)
+<<<<<<< HEAD
     require(preview.tracks.isNotEmpty()) { "YouTube returned no playlist songs to import" }
+=======
+    require(preview.tracks.isNotEmpty() && (preview.total == null || preview.total >= preview.tracks.size)) {
+        "YouTube returned inconsistent playlist counts"
+    }
+>>>>>>> 1ca9e6beffc1d156799d1369f3b9bd61e7007895
     return DesktopPlaylistImport(listOf(DesktopImportPlaylist(preview.name, preview.tracks)))
 }
 
