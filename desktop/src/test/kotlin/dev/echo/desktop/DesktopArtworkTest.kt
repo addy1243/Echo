@@ -3,6 +3,7 @@ package dev.echo.desktop
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.awt.image.BufferedImage
 
 class DesktopArtworkTest {
     @Test fun onlyTrustedHttpsArtworkHostsAreAllowed() {
@@ -28,5 +29,11 @@ class DesktopArtworkTest {
         assertFalse(validDesktopArtworkDimensions(0, 1200))
         assertFalse(validDesktopArtworkDimensions(100_000, 100_000))
         assertFalse(validDesktopArtworkDimensions(Int.MAX_VALUE, Int.MAX_VALUE))
+    }
+
+    @Test fun videoFrameAccentSamplesItsColors() {
+        val image = BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB)
+        for (y in 0 until 8) for (x in 0 until 8) image.setRGB(x, y, 0x123456)
+        assertEquals(0xFF123456.toInt(), desktopVideoFrameAccent(image))
     }
 }

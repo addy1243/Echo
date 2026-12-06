@@ -9,6 +9,7 @@ val spotifyClientId = providers.gradleProperty("spotifyClientId").orElse("").get
 require(spotifyClientId.isEmpty() || spotifyClientId.matches(Regex("[a-zA-Z0-9]{32}"))) { "spotifyClientId must be the public 32-character Spotify app ID" }
 android {
     namespace = "dev.echo.app"
+    testBuildType = providers.gradleProperty("echoTestBuildType").getOrElse("debug")
     compileSdk = 36
     defaultConfig {
         applicationId = "dev.echo.music"
@@ -16,14 +17,29 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("echoVersionCode").orElse("14").get().toInt()
         versionName = providers.gradleProperty("echoVersionName").orElse("0.2.3").get()
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "dev.echo.app.EchoTestRunner"
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
+        buildConfigField("boolean", "STAGING", "false")
+        manifestPlaceholders["spotifyRedirectScheme"] = "echomusic"
     }
     buildFeatures { compose = true; buildConfig = true }
     sourceSets["main"].assets.srcDir(rootProject.file("licenses"))
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
     kotlinOptions { jvmTarget = "17" }
-    buildTypes { release { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } }
+    buildTypes {
+        release { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }
+        create("stage") {
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug")
+            applicationIdSuffix = ".stage"
+            versionNameSuffix = "-stage"
+            buildConfigField("boolean", "STAGING", "true")
+            manifestPlaceholders["spotifyRedirectScheme"] = "echomusic-stage"
+        }
+    }
+    if (providers.gradleProperty("echoTestBuildType").orNull == "stage") {
+        sourceSets["stage"].java.srcDir("src/debug/java")
+    }
 }
 kapt { correctErrorTypes = true }
 dependencies {
@@ -41,6 +57,7 @@ dependencies {
     implementation(libs.compose.material)
     implementation(libs.compose.icons)
     implementation(libs.coil)
+    implementation(libs.media3.player)
     implementation(libs.browser)
     implementation(libs.okhttp)
     implementation(libs.hilt.android)

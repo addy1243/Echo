@@ -18,7 +18,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun HistoryScreen(vm: EchoViewModel) {
+internal fun HistoryScreen(vm: EchoViewModel, openSpotifyData: () -> Unit = {}) {
     val events by vm.listeningHistory.collectAsStateWithLifecycle()
     val libraryTracks by vm.tracks.collectAsStateWithLifecycle()
     var confirmClear by rememberSaveable { mutableStateOf(false) }
@@ -29,6 +29,7 @@ internal fun HistoryScreen(vm: EchoViewModel) {
                 Text("Listening history", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                 TextButton(onClick = { confirmClear = true }, enabled = events.isNotEmpty() && !vm.busy) { Text("Clear history") }
             }
+            TextButton(onClick = openSpotifyData) { Text("Browse Spotify export history and saved items") }
             Text("On this device · Up to 90 days / 5,000 events. Showing the latest 500. Listening and skips help Smart shuffle learn your preferences.", style = MaterialTheme.typography.bodySmall)
         }
         if (events.isEmpty()) item { Text("Play a song to begin your listening history.") }

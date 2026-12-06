@@ -11,6 +11,29 @@ import dagger.hilt.android.AndroidEntryPoint
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     private lateinit var model: EchoViewModel
+    internal val standbyClock = StageStandbyIdleClock(android.os.SystemClock.elapsedRealtime())
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        standbyClock.recordInteraction(android.os.SystemClock.elapsedRealtime())
+    }
+    override fun onResume() {
+        super.onResume()
+        updateStandbyForeground()
+    }
+    override fun onPause() {
+        standbyClock.setForeground(false, android.os.SystemClock.elapsedRealtime())
+        super.onPause()
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        updateStandbyForeground(hasFocus)
+    }
+    private fun updateStandbyForeground(windowHasFocus: Boolean = hasWindowFocus()) {
+        standbyClock.setForeground(
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && windowHasFocus,
+            android.os.SystemClock.elapsedRealtime(),
+        )
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -19,7 +42,7 @@ class MainActivity : ComponentActivity() {
         )
         model = ViewModelProvider(this)[EchoViewModel::class.java]
         if (savedInstanceState == null) acceptCallback(intent)
-        setContent { EchoApp(model) }
+        setContent { EchoApp(model, showTutorial = !(BuildConfig.DEBUG && intent.getBooleanExtra(SKIP_TUTORIAL_EXTRA, false))) }
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -31,6 +54,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH") {
             model.playFromSearch(intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty())
         }
-        intent?.data?.let { if (it.scheme == "echomusic" && it.host == "oauth" && it.path == "/spotify") model.spotifyCallback(it) }
+        val scheme = if (BuildConfig.STAGING) "echomusic-stage" else "echomusic"
+        intent?.data?.let { if (it.scheme == scheme && it.host == "oauth" && it.path == "/spotify") model.spotifyCallback(it) }
     }
+
+    companion object { const val SKIP_TUTORIAL_EXTRA = "dev.echo.test.skipTutorial" }
 }

@@ -25,6 +25,7 @@ fun main(args: Array<String>) = runBlocking {
     val histories = mutableListOf<String>()
     val provider = YouTubeProvider()
     val playback = DesktopPlayback(provider) { _, event, listened -> histories += "$event:$listened" }
+    var videoWindow: java.awt.Frame? = null
     fun tracePlaybackState(phase: String) {
         val state = playback.state.value
         val errorType = when {
@@ -122,8 +123,41 @@ fun main(args: Array<String>) = runBlocking {
             check(playback.applySmartQueue(smart.queue, smartSnapshot.occurrence, recording.id, smartSnapshot.queueRevision))
             check(playback.state.value.occurrence == smartSnapshot.occurrence && playback.state.value.positionMs >= smartSnapshot.positionMs && playback.state.value.playing) { "Live Smart shuffle restarted current audio" }
             println("PASS live Smart shuffle: recording-related insertion after three preserved original occurrences; actual playback source/position retained")
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                val frame = java.awt.Frame("Echo native A/V check")
+                frame.add(playback.videoCanvas)
+                frame.setSize(800, 450)
+                java.awt.EventQueue.invokeAndWait { frame.isVisible = true }
+                videoWindow = frame
+                val beforeVideo = playback.state.value
+                playback.setVideoMode(true)
+                val videoState = withTimeout(120_000) {
+                    playback.state.first { it.videoMode || it.videoError != null || it.error != null }
+                }
+                check(videoState.videoMode) { videoState.videoError ?: videoState.error ?: "Native video did not start" }
+                val audioSlaveActive = DesktopPlayback::class.java.getDeclaredField("videoRequiresAudioSlave")
+                    .apply { isAccessible = true }.getBoolean(playback)
+                check(videoState.current?.id == recording.id && videoState.occurrence == beforeVideo.occurrence) {
+                    "Video switch changed the selected recording or queue occurrence"
+                }
+                println("DIAG native YouTube video selectedAudioSlave=$audioSlaveActive")
+                val videoSeek = videoState.positionMs + 4_000
+                playback.seek(videoSeek)
+                withTimeout(20_000) { playback.state.first { it.videoMode && it.positionMs >= videoSeek } }
+                playback.setVideoMode(false)
+                val audioState = withTimeout(30_000) {
+                    playback.state.first { !it.videoLoading && !it.videoMode && (it.playing || it.positionMs > videoSeek || it.error != null) }
+                }
+                check(audioState.current?.id == recording.id && audioState.occurrence == beforeVideo.occurrence && audioState.playing) {
+                    "Returning from video did not preserve the original playing audio occurrence (playing=${audioState.playing}, position=${audioState.positionMs}, error=${audioState.error})"
+                }
+                println("PASS native YouTube A/V: ${if (audioSlaveActive) "separate original audio slave" else "muxed original audio"} selected, video seek worked, and audio restore kept the same occurrence")
+            } else println("SKIP native YouTube A/V: this environment is headless")
         }
-    } finally { playback.close(); file.delete() }
+    } finally {
+        videoWindow?.let { frame -> java.awt.EventQueue.invokeAndWait { frame.dispose() } }
+        playback.close(); file.delete()
+    }
 }
 
 private suspend fun checkNativeOfflineAudio(wave: java.io.File, provider: YouTubeProvider) {

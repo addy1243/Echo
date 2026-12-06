@@ -68,7 +68,11 @@ class DesktopGoogleAccount(
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
     private var saved = JSONObject()
-    private val mutableState = MutableStateFlow(DesktopAccountState(message = DESKTOP_GOOGLE_SETUP_MESSAGE))
+    private var savedConfigurationReadable = true
+    private val bundledClientValue = DesktopGoogleAccount::class.java.getResourceAsStream("/echo-desktop-oauth-client")
+        ?.use { it.readNBytes(4097).toString(Charsets.UTF_8) }
+        ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,4096}")) }
+    private val mutableState = MutableStateFlow(currentState(if (clientValue() == null) DESKTOP_GOOGLE_SETUP_MESSAGE else null))
     val state: StateFlow<DesktopAccountState> = mutableState
 
     init {
@@ -82,10 +86,11 @@ class DesktopGoogleAccount(
                 saved = decoded
                 mutableState.value = currentState(if (decoded.has("email"))
                     "Saved Google account loaded. Live authorization has not been checked yet."
-                    else if (decoded.optString("client_secret").isNotBlank()) "Desktop OAuth configuration loaded. You can now sign in."
+                    else if (clientValue() != null) "Desktop OAuth configuration loaded. You can now sign in."
                     else DESKTOP_GOOGLE_SETUP_MESSAGE)
             } catch (_: Exception) {
-                mutableState.value = DesktopAccountState(message = "Saved Google credentials could not be read. The original encrypted file was preserved; sign in again or sign out to reset Echo's association.")
+                savedConfigurationReadable = false
+                mutableState.value = currentState("Saved Google credentials could not be read. The original encrypted file was preserved; sign in again or sign out to reset Echo's association.")
             }
         }
     }
@@ -195,7 +200,7 @@ class DesktopGoogleAccount(
     }
 
     private suspend fun authorize(scopes: Set<String>, loginHint: String?): JSONObject {
-        requireDesktopGoogleConfiguration(saved.optString("client_secret"))
+        requireDesktopGoogleConfiguration(clientValue())
         val verifier = googleRandomToken()
         val nonce = googleRandomToken()
         val path = "/echo-oauth-${googleRandomToken()}"
@@ -246,9 +251,9 @@ class DesktopGoogleAccount(
     }
 
     private fun baseForm(): FormBody.Builder {
-        val secret = saved.optString("client_secret")
+        val secret = clientValue()
         requireDesktopGoogleConfiguration(secret)
-        return FormBody.Builder().add("client_id", clientId()).add("client_secret", secret)
+        return FormBody.Builder().add("client_id", clientId()).add("client_secret", checkNotNull(secret))
     }
 
     private suspend fun profile(token: String): Pair<String, String> {
@@ -285,8 +290,10 @@ class DesktopGoogleAccount(
 
     private fun copySaved() = JSONObject(saved.toString())
     private fun clientId() = saved.optString("client_id").takeIf { it.isNotBlank() } ?: ECHO_DESKTOP_GOOGLE_CLIENT_ID
+    private fun clientValue() = saved.optString("client_secret").takeIf { it.isNotBlank() }
+        ?: bundledClientValue.takeIf { savedConfigurationReadable && clientId() == ECHO_DESKTOP_GOOGLE_CLIENT_ID }
     private fun currentState(message: String?) = DesktopAccountState(saved.optString("email").takeIf { it.isNotBlank() },
-        saved.has("drive"), message = message, clientConfigured = saved.optString("client_secret").isNotBlank())
+        saved.has("drive"), message = message, clientConfigured = clientValue() != null)
     private suspend fun commit(next: JSONObject) = withContext(Dispatchers.IO) {
         require(System.getProperty("os.name").startsWith("Windows")) { "Protected Google sign-in currently requires Windows" }
         if (!next.has("client_id")) next.put("client_id", clientId())
@@ -299,6 +306,7 @@ class DesktopGoogleAccount(
             Files.write(temporary, encrypted)
             Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             saved = next
+            savedConfigurationReadable = true
         } finally { Files.deleteIfExists(temporary) }
     }
 }

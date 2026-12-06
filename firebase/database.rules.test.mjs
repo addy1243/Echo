@@ -35,6 +35,20 @@ const v2Device = () => ({ sessionId: 'session-1', label: 'Laptop', updatedAt: ti
     positionMs: 1000, playing: true, ready: true, error: '', ended: false, recordingId: 'youtube:abcdefghijk',
     title: 'Test song', artist: 'Test artist', durationMs: 120000 } });
 
+test('v2 legacy device capabilities and session-bound feature rows', async () => {
+  const uid = `features-${Date.now()}`;
+  const base = `users/${uid}/playbackV2`;
+  const devicePath = `${base}/devices/laptop-1`;
+  const featuresPath = `${base}/deviceFeaturesV1/laptop-1`;
+  const features = { sessionId: 'session-1', updatedAt: timestamp, queue: true, groupQueue: true, sync: true };
+  assert.equal((await request(featuresPath, 'PUT', uid, features)).status, 401);
+  assert.equal((await request(devicePath, 'PUT', uid, v2Device())).status, 200);
+  assert.equal((await request(devicePath, 'PUT', uid, { ...v2Device(), capabilities: ['move', 'group', 'sync'] })).status, 401);
+  assert.equal((await request(featuresPath, 'PUT', uid, { ...features, sessionId: 'other-session' })).status, 401);
+  assert.equal((await request(featuresPath, 'PUT', 'other-user', features)).status, 401);
+  assert.equal((await request(featuresPath, 'PUT', uid, features)).status, 200);
+});
+
 test('owner-only live playback, strict envelopes and cross-account denial', async () => {
   const uid = `owner-${Date.now()}`;
   const root = `users/${uid}/playback`;
@@ -130,6 +144,16 @@ test('playback v2 MOVE and bounded group rows enforce owner, safe payloads, fenc
   assert.equal(result.status, 200, await result.text());
   result = await request(`${base}/groups/${group}/members/desktop-1`, 'PUT', uid, { ...member, sessionId: 'session-2' });
   assert.equal(result.status, 200, await result.text());
+  const queueOp = '00000000-0000-4000-8000-000000000021';
+  const groupQueueRequest = { schema: 2, id: queueOp, sourceDeviceId: 'laptop-1', sourceSessionId: 'session-1',
+    epoch: 1, expectedSequence: 0, expectedDigest: 'a'.repeat(64), queue: v2Queue(),
+    cohort: [{ deviceId: 'laptop-1', sessionId: 'session-1' }, { deviceId: 'desktop-1', sessionId: 'session-2' }],
+    createdAt: timestamp, expiresAt: now + 60000 };
+  result = await request(`${base}/groups/${group}/queueOps/${queueOp}/request`, 'PUT', uid, groupQueueRequest);
+  assert.equal(result.status, 200, await result.text());
+  const sparseId = '00000000-0000-4000-8000-000000000022';
+  const sparse = { ...groupQueueRequest, id: sparseId, cohort: { 0: groupQueueRequest.cohort[0], 2: groupQueueRequest.cohort[1] } };
+  assert.equal((await request(`${base}/groups/${group}/queueOps/${sparseId}/request`, 'PUT', uid, sparse)).status, 401);
   assert.equal((await request(`${base}/groups/${group}/members/third-player`, 'PUT', uid, { ...member, localPath: 'C:\\Music' })).status, 401,
     'member rows reject local paths and unknown fields');
   const groupRequest = { id: op, sourceDeviceId: 'laptop-1', sourceSessionId: 'session-1', expectedEpoch: 1,

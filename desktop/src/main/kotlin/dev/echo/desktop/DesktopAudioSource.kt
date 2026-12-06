@@ -25,6 +25,8 @@ internal class DesktopAudioSource(initial: PlayableSource, private val refresh: 
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     @Volatile private var source = initial
     private var refreshed = false
+    @Volatile var terminalResponseCode: Int? = null
+        private set
     val uri: String = "http://127.0.0.1:${server.address.port}$token"
     init {
         server.executor = executor
@@ -48,6 +50,7 @@ internal class DesktopAudioSource(initial: PlayableSource, private val refresh: 
             request.method(exchange.requestMethod, null)
             client.newCall(request.build()).execute().use { response ->
                 if (response.code == 403 && attempt == 0 && refreshOnce()) return@use
+                if (response.code in 400..499 && response.code != 416) terminalResponseCode = response.code
                 if (response.code !in setOf(200, 206, 416)) { exchange.sendResponseHeaders(if (response.code == 429) 429 else 502, -1); return }
                 listOf("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges").forEach { header ->
                     response.header(header)?.let { exchange.responseHeaders.set(header, it) }
@@ -63,9 +66,17 @@ internal class DesktopAudioSource(initial: PlayableSource, private val refresh: 
     @Synchronized private fun refreshOnce(): Boolean {
         if (refreshed) return false
         refreshed = true
-        val replacement = runBlocking { refresh() } ?: return false
+        val replacement = try { runBlocking { refresh() } }
+        catch (error: Exception) {
+            if (generateSequence(error as Throwable) { it.cause }
+                    .filterIsInstance<dev.echo.data.provider.YouTubeRequestException>().any { !it.retryable }) {
+                terminalResponseCode = 403
+            }
+            throw error
+        } ?: return false
         if (!validDesktopYouTubeSource(replacement)) return false
         source = replacement
+        terminalResponseCode = null
         return true
     }
     override fun close() {
@@ -74,6 +85,17 @@ internal class DesktopAudioSource(initial: PlayableSource, private val refresh: 
         client.connectionPool.evictAll()
         executor.shutdownNow()
     }
+}
+
+internal fun sameDesktopYouTubeRepresentation(first: PlayableSource, replacement: PlayableSource): Boolean {
+    if (!validDesktopYouTubeSource(first) || !validDesktopYouTubeSource(replacement)) return false
+    fun identity(source: PlayableSource): Pair<String, String>? {
+        val url = source.uri.toHttpUrlOrNull() ?: return null
+        val itag = url.queryParameter("itag")?.takeIf { it.matches(Regex("\\d+")) } ?: return null
+        val mimeType = source.mimeType?.substringBefore(';')?.trim()?.lowercase()?.takeIf(String::isNotEmpty) ?: return null
+        return mimeType to itag
+    }
+    return identity(first) != null && identity(first) == identity(replacement)
 }
 
 internal fun validDesktopYouTubeSource(source: PlayableSource): Boolean {

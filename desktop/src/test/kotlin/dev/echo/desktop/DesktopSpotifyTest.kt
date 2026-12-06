@@ -17,6 +17,90 @@ class DesktopSpotifyTest {
         provider = "youtube", sourceUri = "https://www.youtube.com/watch?v=abcdefghijk")
     private fun library() = DesktopLibrary(temporary.root.toPath().resolve("library.json"))
 
+    @Test fun spotifySavedLibraryImportsAsOrderedSnapshot() {
+        val json = """{"tracks":[{"artist":"Artist","album":"Album","track":"Song","uri":"spotify:track:abcdefghijklmnopqrstuv"},{"artist":"Artist","album":"Album","track":"Song","uri":"spotify:track:abcdefghijklmnopqrstuv"},{}],"albums":[]}"""
+        val parsed = parseDesktopPlaylistImport(json, "YourLibrary.json")
+        assertEquals("Spotify Liked Songs", parsed.playlists.single().name)
+        assertEquals(listOf(imported.id, imported.id), parsed.playlists.single().tracks.map { it.id })
+        assertEquals(1, parsed.skipped)
+    }
+
+    @Test fun spotifyArchiveIsEncryptedAndDistinctExportsAreRetained() {
+        val folder = temporary.root.toPath().resolve("archives")
+        val first = "private synthetic spotify export".toByteArray()
+        val second = "another synthetic export".toByteArray()
+        saveDesktopSpotifyArchive(first, folder)
+        saveDesktopSpotifyArchive(first, folder)
+        saveDesktopSpotifyArchive(second, folder)
+        val files = Files.list(folder).use { it.toList() }
+        assertEquals(2, files.size)
+        val decrypted = files.map { com.sun.jna.platform.win32.Crypt32Util.cryptUnprotectData(Files.readAllBytes(it)).toList() }
+        assertTrue(first.toList() in decrypted)
+        assertTrue(second.toList() in decrypted)
+        assertTrue(files.all { !Files.readAllBytes(it).contentEquals(first) })
+    }
+
+    @Test fun savedArchiveBrowserListsOnlyVerifiedNamedCopies() {
+        val folder = temporary.root.toPath().resolve("archives")
+        val bytes = "synthetic archive bytes".toByteArray()
+        saveDesktopSpotifyArchive(bytes, folder)
+        Files.writeString(folder.resolve("not-an-archive.dpapi"), "ignore")
+        val archive = listDesktopSpotifyArchives(folder).single()
+        assertArrayEquals(bytes, readDesktopSpotifyArchive(folder, archive.id))
+        assertThrows(IllegalArgumentException::class.java) { readDesktopSpotifyArchive(folder, "../other") }
+    }
+
+    @Test fun corruptExistingSpotifyArchiveIsNotOverwritten() {
+        val folder = temporary.root.toPath().resolve("archives")
+        val zip = "synthetic export".toByteArray()
+        saveDesktopSpotifyArchive(zip, folder)
+        val file = Files.list(folder).use { it.findFirst().orElseThrow() }
+        val damaged = byteArrayOf(1, 2, 3)
+        Files.write(file, damaged)
+        assertThrows(IllegalStateException::class.java) { saveDesktopSpotifyArchive(zip, folder) }
+        assertArrayEquals(damaged, Files.readAllBytes(file))
+    }
+
+    @Test fun deletingSpotifyArchivesKeepsUnrelatedFiles() {
+        val folder = temporary.root.toPath().resolve("archives")
+        saveDesktopSpotifyArchive("synthetic export".toByteArray(), folder)
+        val other = folder.resolve("other.txt")
+        Files.writeString(other, "keep")
+        deleteDesktopSpotifyArchives(folder)
+        assertTrue(Files.exists(other))
+        assertEquals(1, Files.list(folder).use { it.count() }.toInt())
+    }
+
+    @Test fun spotifyZipPreviewKeepsExactArchiveAndReadsSongs() = runBlocking {
+        val file = temporary.newFile("spotify.zip")
+        java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("YourLibrary.json"))
+            zip.write("""{"tracks":[{"artist":"Artist","album":"Album","track":"Song","uri":"spotify:track:abcdefghijklmnopqrstuv"}],"artists":[{"name":"Artist","uri":"spotify:artist:abcdefghijklmnopqrstuv"}],"albums":[{"artist":"Artist","album":"Album","uri":"spotify:album:abcdefghijklmnopqrstuv"}]}""".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("StreamingHistory0.json"))
+            zip.write("""[{"ts":"2026-01-01T12:00:00Z","master_metadata_track_name":"Song","master_metadata_album_artist_name":"Artist","ms_played":65000}]""".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("PrivateAccount.json"))
+            zip.write("""{"example":"private"}""".toByteArray())
+            zip.closeEntry()
+        }
+        val preview = readDesktopPlaylistImport(file)
+        assertEquals("Spotify Liked Songs", preview.playlists.single().name)
+        assertEquals(imported.id, preview.playlists.single().tracks.single().id)
+        assertEquals(1, preview.historyCount)
+        assertEquals(1, preview.savedArtistCount)
+        assertEquals(1, preview.savedAlbumCount)
+        assertArrayEquals(file.readBytes(), preview.archive)
+    }
+
+    @Test fun liveYouTubeMixPreview() = runBlocking {
+        org.junit.Assume.assumeTrue(System.getenv("ECHO_LIVE_MIX") == "1")
+        val preview = dev.echo.data.provider.YouTubeProvider().playlist("https://www.youtube.com/watch?v=A_rDJ-ckxqA&list=RDA_rDJ-ckxqA&start_radio=1")
+        assertTrue(preview.tracks.isNotEmpty())
+        assertNull(preview.total)
+        assertFalse(preview.complete)
+    }
+
     @Test fun csvImportPreservesDuplicateOccurrencesAndCreatesNewSnapshots() {
         val csv = "Track URI,Track Name,Artist Name(s),Track Duration (ms)\n" +
             "spotify:track:abcdefghijklmnopqrstuv,Song,Artist,60000\n".repeat(2)

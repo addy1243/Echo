@@ -12,6 +12,7 @@ import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.echo.core.Playlist
 import dev.echo.core.Track
+import dev.echo.data.provider.youtubePlaylistId
 import dev.echo.data.firebase.FirebaseHistoryEpoch
 import dev.echo.data.firebase.FirebaseHistoryEvent
 import dev.echo.data.firebase.FirebasePlaylist
@@ -29,6 +30,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONArray
+
+data class LinkedYouTubePlaylist(val id: String, val link: String, val trackIds: List<String>, val updatedAt: Long)
 
 @Singleton
 class LibraryRepository internal constructor(private val context: Context, private val database: LibraryDatabase) {
@@ -73,9 +76,45 @@ class LibraryRepository internal constructor(private val context: Context, priva
         metadata.put("deletedPlaylists", JSONArray(metadata.firebaseIds("deletedPlaylists") + id))
         saveFirebaseMetadata(metadata)
         dao.deletePlaylist(id)
+        dao.deleteLinkedPlaylist(id)
     }
 
     suspend fun playlistTracks(id: String): List<Track> = dao.playlistTracks(id).map { it.model() }
+
+    suspend fun linkedYouTubePlaylists(): List<LinkedYouTubePlaylist> = dao.linkedPlaylists().mapNotNull { row ->
+        if (!dao.hasPlaylist(row.cacheKey)) return@mapNotNull null
+        val value = JSONObject(row.payload)
+        val ids = value.getJSONArray("ids")
+        LinkedYouTubePlaylist(row.cacheKey, value.getString("link"), List(ids.length()) { ids.getString(it) }, row.fetchedAt)
+    }
+
+    suspend fun importLinkedYouTubePlaylist(link: String, name: String, tracks: List<Track>): String = database.withTransaction {
+        val sourceId = youtubePlaylistId(link)
+        require(!sourceId.startsWith("RD") && tracks.isNotEmpty()) { "Only complete regular YouTube playlists can auto-update" }
+        val id = UUID.randomUUID().toString()
+        importPlaylist(id, name, tracks)
+        saveLinkedPlaylist(id, link, tracks.map(Track::id))
+        id
+    }
+
+    suspend fun refreshLinkedYouTubePlaylist(source: LinkedYouTubePlaylist, tracks: List<Track>) = database.withTransaction {
+        requirePlaylist(source.id)
+        val current = linkedYouTubePlaylists().singleOrNull { it.id == source.id }
+        check(current == source && dao.playlistIds(source.id) == source.trackIds) {
+            "Playlist changed since its last update; your edits were kept"
+        }
+        require(tracks.isNotEmpty()) { "No songs were returned; the playlist was kept" }
+        upsertTracks(tracks)
+        replaceEntries(source.id, tracks.map(Track::id))
+        saveLinkedPlaylist(source.id, source.link, tracks.map(Track::id))
+    }
+
+    suspend fun unlinkYouTubePlaylist(id: String) = dao.deleteLinkedPlaylist(id)
+
+    private suspend fun saveLinkedPlaylist(id: String, link: String, ids: List<String>) {
+        val payload = JSONObject().put("link", link).put("ids", JSONArray(ids)).toString()
+        dao.upsertMetadata(CachedMetadataEntity("linked-youtube", id, payload, System.currentTimeMillis()))
+    }
 
     suspend fun addToPlaylist(playlistId: String, trackId: String) = database.withTransaction {
         requirePlaylist(playlistId)
@@ -250,14 +289,22 @@ class LibraryRepository internal constructor(private val context: Context, priva
 
     suspend fun clearLocalMatch(importedTrackId: String) = dao.clearLocalMatch(importedTrackId)
 
-    suspend fun importPlaylistFile(text: String, filename: String): String = withContext(Dispatchers.IO) {
-        val file = dev.echo.data.spotify.parsePlaylistFile(text, filename)
+    suspend fun previewPlaylistFile(text: String, filename: String): dev.echo.data.spotify.PlaylistFile = withContext(Dispatchers.IO) {
+        dev.echo.data.spotify.parsePlaylistFile(text, filename)
+    }
+
+    suspend fun importPlaylistFile(text: String, filename: String): String = importPlaylistFile(previewPlaylistFile(text, filename))
+
+    suspend fun importPlaylistFile(file: dev.echo.data.spotify.PlaylistFile): String = withContext(Dispatchers.IO) {
+        require(file.playlists.size in 1..1000 && file.playlists.sumOf { it.tracks.size.toLong() } <= 50_000L) {
+            "Import up to 1,000 playlists and 50,000 songs"
+        }
         database.withTransaction {
             // New IDs keep a repeated file import from overwriting an edited playlist.
             file.playlists.forEach { playlist -> importPlaylist(UUID.randomUUID().toString(), playlist.name, playlist.tracks) }
         }
         "Imported ${file.playlists.size} playlists, ${file.playlists.sumOf { it.tracks.size }} songs" +
-            if (file.skipped > 0) "; skipped ${file.skipped} podcast/local entries" else ""
+            if (file.skipped > 0) "; skipped ${file.skipped} unusable or non-song entries" else ""
     }
 
     suspend fun replacePlaylistTrack(id: String, position: Int, expectedId: String, recording: Track) = database.withTransaction {

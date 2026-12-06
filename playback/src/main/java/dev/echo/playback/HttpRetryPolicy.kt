@@ -7,7 +7,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import java.io.IOException
 
-internal class SourceResolutionException(message: String) : IOException(message)
+internal class SourceResolutionException(message: String, val retryable: Boolean = false) : IOException(message)
 
 internal fun Throwable.isSourceResolutionFailure(): Boolean =
     generateSequence(this) { it.cause }.any { it is SourceResolutionException }
@@ -27,3 +27,6 @@ internal class EchoLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
         return super.getRetryDelayMsFor(loadErrorInfo)
     }
 }
+
+internal fun shouldPauseAfterPlaybackFailure(failedOccurrences: Int, hasNext: Boolean): Boolean =
+    failedOccurrences >= 3 || !hasNext

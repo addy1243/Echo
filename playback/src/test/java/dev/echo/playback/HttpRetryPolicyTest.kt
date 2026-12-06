@@ -8,6 +8,13 @@ class HttpRetryPolicyTest {
         assertTrue(Exception(SourceResolutionException("YouTube rate limited this request")).isSourceResolutionFailure())
         assertFalse(Exception("A temporary connection failure").isSourceResolutionFailure())
     }
+    @Test fun failedOccurrencesStopAtThreeOrEndOfQueue() {
+        assertFalse(shouldPauseAfterPlaybackFailure(1, true))
+        assertFalse(shouldPauseAfterPlaybackFailure(2, true))
+        assertTrue(shouldPauseAfterPlaybackFailure(3, true))
+        assertTrue(shouldPauseAfterPlaybackFailure(1, false))
+    }
+
     @Test fun rateLimitsAuthenticationAndMissingFilesRequireUserAction() {
         for (status in listOf(401, 403, 404, 408, 429)) {
             assertFalse("HTTP $status must not be retried automatically", isTransientHttpStatus(status))

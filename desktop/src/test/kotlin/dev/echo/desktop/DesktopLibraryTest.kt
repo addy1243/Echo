@@ -11,6 +11,21 @@ import java.nio.file.Files
 
 class DesktopLibraryTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @org.junit.Test fun linkedRefreshRejectsEditsAndPersistsSource() {
+        val file = temporary.root.toPath().resolve("linked.json")
+        val library = DesktopLibrary(file)
+        val a = dev.echo.core.Track("youtube:abcdefghijk", "A", "Artist", provider = "youtube")
+        val b = dev.echo.core.Track("youtube:abcdefghijl", "B", "Artist", provider = "youtube")
+        val playlist = library.importLinkedYouTubePlaylist("https://www.youtube.com/playlist?list=PLabcdefghijk", "Linked", listOf(a, b, a))
+        val source = DesktopLibrary(file).snapshot().linkedPlaylists.getValue(playlist.id)
+        library.refreshLinkedYouTubePlaylist(playlist.id, source, listOf(b, a, b))
+        org.junit.Assert.assertEquals(listOf(b.id, a.id, b.id), library.snapshot().playlists.single().trackIds)
+        val next = library.snapshot().linkedPlaylists.getValue(playlist.id)
+        library.removeFromPlaylist(playlist.id, 0, next.trackIds)
+        org.junit.Assert.assertTrue(runCatching { library.refreshLinkedYouTubePlaylist(playlist.id, next, listOf(a)) }.isFailure)
+        org.junit.Assert.assertEquals(listOf(a.id, b.id), library.snapshot().playlists.single().trackIds)
+    }
     private val song = Track("youtube:abcdefghijk", "Song", "Artist", provider = "youtube", sourceUri = "https://cdn.example/audio?signature=secret")
     private fun path() = temporary.root.toPath().resolve("library.json")
 

@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.net.Uri
 import android.os.SystemClock
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.util.AtomicFile
 import androidx.media3.common.AudioAttributes
@@ -34,18 +35,23 @@ import dev.echo.core.connected.EngineCapture
 import dev.echo.core.connected.EngineFence
 import dev.echo.core.connected.EngineObservation
 import dev.echo.core.connected.CONNECTED_V2_CAPABILITY_GROUP
+import dev.echo.core.connected.CONNECTED_V2_CAPABILITY_GROUP_QUEUE
 import dev.echo.core.connected.CONNECTED_V2_CAPABILITY_MOVE
+import dev.echo.core.connected.CONNECTED_V2_CAPABILITY_QUEUE
+import dev.echo.core.connected.CONNECTED_V2_CAPABILITY_SYNC
 import dev.echo.core.connected.GroupRef
 import dev.echo.core.connected.NativePlaybackBridgeV2
 import dev.echo.core.connected.PortableRecording
 import dev.echo.core.connected.QueueOccurrence
 import dev.echo.core.connected.RepeatModeV2
 import dev.echo.core.connected.TransferQueue
+import dev.echo.core.connected.portableTransferQueue
 import dev.echo.core.connected.validateEngineCapture
 import dev.echo.core.connected.validateEngineFence
 import dev.echo.core.connected.validateEngineObservation
 import dev.echo.core.connected.validateTransferQueue
 import dev.echo.data.library.LibraryRepository
+import dev.echo.data.library.SettingsRepository
 import dev.echo.data.library.ListeningEventType
 import dev.echo.data.firebase.ConnectedPlaybackAction
 import dev.echo.data.firebase.ConnectedPlaybackClient
@@ -64,6 +70,8 @@ import javax.inject.Inject
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +79,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -81,13 +90,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.coroutines.yield
+
+internal fun shouldStopAfterTaskRemoval(pending: Boolean, playing: Boolean, playWhenReady: Boolean, playbackState: Int): Boolean =
+    pending && !playing && (!playWhenReady || playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE)
 
 @AndroidEntryPoint
 @UnstableApi
 class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
     @Inject lateinit var repository: LibraryRepository
+    @Inject lateinit var settings: SettingsRepository
     @Inject lateinit var resolver: SourceResolver
     @Inject lateinit var sleepTimer: SleepTimerController
     @Inject lateinit var offline: OfflineRepository
@@ -128,9 +140,23 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
     private var connectedV1Job: Job? = null
     private var connectedV2Job: Job? = null
     private var queueWasSet = false
+    private var queueRestoreRevision = 0L
+    private var pendingRestoredShuffleOrder: IntArray? = null
+    private var pendingRestoredQueueIds: List<String>? = null
+    private var pendingGroupRecoveryKey: String? = null
+    private var preserveActiveTransferOnNextPersist = false
+    private var startupRestoreJob: Job? = null
     private val subscriptions = mutableMapOf<String, MutableSet<MediaSession.ControllerInfo>>()
     private var recoveryJob: Job? = null
     private var recoveryAttempts = 0
+    private var failedOccurrences = 0
+    private var successResetJob: Job? = null
+    private var skippingFailure = false
+    private var speech: TextToSpeech? = null
+    private var announcementGeneration = 0
+    private var taskRemovalPending = false
+    private var taskRemovalShutdown: Job? = null
+    private var taskRemovalGeneration = 0L
     private var lastPlaybackId: String? = null
     private val listeningTracker = ListeningTracker { id, event, listened, duration ->
         scope.launch {
@@ -164,7 +190,8 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                                 ?: "Online audio could not be loaded. Check your connection, retry, or update Echo if this keeps happening."
                             scope.launch { session.sendError(SessionError(SessionError.ERROR_IO, message)) }
                             // Provider exceptions may contain signed URLs; expose only an actionable message.
-                            throw SourceResolutionException(message)
+                            throw SourceResolutionException(message, (error as? YouTubeRequestException)?.retryable == true ||
+                                error !is YouTubeRequestException && error is IOException)
                         }
                     }
                     return DefaultMediaSourceFactory(this@EchoPlaybackService)
@@ -195,7 +222,6 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         session = builder.build()
         connectedParticipation.attachNativeBridge(this)
         connectedParticipation.updateDisplacedMoveOperationId(runCatching { latestDisplacedMoveOperationId() }.getOrNull())
-        if (connectedParticipation.enabled) scope.launch { startConnectedParticipation() }
         scope.launch {
             while (true) {
                 // A timer belongs to this device's independent queue, not a shared group timeline.
@@ -233,7 +259,8 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 }
                 listeningTracker.transition(mediaItem?.mediaId, player.duration, SystemClock.elapsedRealtime(), outcome,
                     replacement = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
-                if (mediaItem?.mediaId != lastPlaybackId) {
+                if (!skippingFailure && reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) failedOccurrences = 0
+                if (!skippingFailure && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                     recoveryAttempts = 0
                     recoveryJob?.cancel()
                     lastPlaybackId = mediaItem?.mediaId
@@ -243,77 +270,162 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 v2TransportRevision++
                 listeningTracker.playing(player.currentMediaItem?.mediaId, player.duration, isPlaying, SystemClock.elapsedRealtime())
-                if (isPlaying) recoveryAttempts = 0
+                successResetJob?.cancel()
+                if (isPlaying) successResetJob = scope.launch {
+                    delay(10_000)
+                    recoveryAttempts = 0
+                    failedOccurrences = 0
+                }
+                finishTaskRemovalIfIdle()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                queueRestoreRevision++
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    recoveryJob?.cancel()
+                    if (playWhenReady) {
+                        announcementGeneration++
+                        speech?.stop()
+                        recoveryAttempts = 0
+                        failedOccurrences = 0
+                    }
+                }
+                finishTaskRemovalIfIdle()
             }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                queueRestoreRevision++
                 if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) v2TransportRevision++
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) listeningTracker.finish(ListeningEventType.COMPLETED, SystemClock.elapsedRealtime())
+                finishTaskRemovalIfIdle()
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 listeningTracker.error(SystemClock.elapsedRealtime())
-                if (error.isSourceResolutionFailure()) {
-                    recoveryJob?.cancel()
-                    return
-                }
+                if (!player.playWhenReady || v2Group != null || v2Stage != null || v2PreparingOperationId != null || v2ActivatingOperationId != null) return
                 val http = error.httpResponseError()
+                val sourceError = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<SourceResolutionException>().firstOrNull()
                 val refreshExpiredSource = shouldRefreshOnlineSource(
                     (player.currentMediaItem?.localConfiguration?.tag as? Track)?.provider,
                     http?.responseCode, recoveryAttempts,
                 )
-                if (http != null && !isTransientHttpStatus(http.responseCode) && !refreshExpiredSource) {
-                    recoveryJob?.cancel()
-                    val retryAfter = http.headerFields.entries.firstOrNull { it.key.equals("Retry-After", true) }
-                        ?.value?.firstOrNull()?.take(100)
-                    val message = when (http.responseCode) {
-                        429 -> "The audio source rate limited playback (HTTP 429). " +
-                            (retryAfter?.let { "Wait before retrying. Retry-After: $it." } ?: "Wait before retrying.")
-                        401 -> "The audio source requires authentication (HTTP 401). Reconnect the source before retrying."
-                        403 -> "The audio source denied access (HTTP 403). Check source permissions before retrying."
-                        else -> "The audio source rejected playback (HTTP ${http.responseCode}). No automatic retry."
-                    }
-                    session.sendError(SessionError(SessionError.ERROR_IO, message))
-                    return
+                val retryable = when {
+                    sourceError != null -> sourceError.retryable
+                    http != null -> isTransientHttpStatus(http.responseCode) || refreshExpiredSource
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> false
+                    else -> error.errorCode in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
                 }
-                if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && http == null) {
-                    recoveryJob?.cancel()
-                    return
-                }
-                if (error.errorCode !in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-                        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
-                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED) || recoveryAttempts >= 2) return
                 val failedItem = player.currentMediaItem ?: return
                 val index = player.currentMediaItemIndex
                 val position = player.currentPosition
-                val attempt = ++recoveryAttempts
+                val revision = queueRestoreRevision
                 recoveryJob?.cancel()
                 recoveryJob = scope.launch {
-                    delay(attempt * 1_000L)
-                    val track = repository.tracks.first().find { it.id == failedItem.mediaId } ?: return@launch
-                    val replacement = resolve(track) ?: return@launch
-                    if (player.currentMediaItem != failedItem || player.currentMediaItemIndex != index) return@launch
-                    // A fresh MediaSource also drops its cached signed URL after the one allowed 403 refresh.
-                    player.replaceMediaItem(index, replacement)
-                    player.seekTo(index, position)
-                    player.prepare()
+                    // Run after Media3 finishes dispatching the error event so transition callbacks are synchronous.
+                    yield()
+                    if (!player.playWhenReady || player.currentMediaItem !== failedItem || player.currentMediaItemIndex != index ||
+                        queueRestoreRevision != revision || v2Group != null || v2Stage != null ||
+                        v2PreparingOperationId != null || v2ActivatingOperationId != null) return@launch
+                    if (retryable && recoveryAttempts < 2) {
+                        val attempt = ++recoveryAttempts
+                        delay(attempt * 1_000L)
+                        if (!player.playWhenReady || player.currentMediaItem !== failedItem || player.currentMediaItemIndex != index ||
+                            queueRestoreRevision != revision || v2Group != null || v2Stage != null ||
+                            v2PreparingOperationId != null || v2ActivatingOperationId != null) return@launch
+                        val track = failedItem.localConfiguration?.tag as? Track
+                            ?: repository.tracks.first().find { it.id == failedItem.mediaId }
+                        val replacement = track?.let { resolve(it) }
+                        if (!player.playWhenReady || player.currentMediaItem !== failedItem || player.currentMediaItemIndex != index ||
+                            queueRestoreRevision != revision || v2Group != null || v2Stage != null ||
+                            v2PreparingOperationId != null || v2ActivatingOperationId != null) return@launch
+                        if (replacement != null) {
+                            val shuffleOrder = if (player.shuffleModeEnabled) fullShuffleOrder(player) else null
+                            skippingFailure = true
+                            try {
+                                player.replaceMediaItem(index, replacement)
+                                shuffleOrder?.let { player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(it.toIntArray(), 0L)) }
+                                player.seekTo(index, position)
+                                player.prepare()
+                            } finally { skippingFailure = false }
+                            return@launch
+                        }
+                    }
+                    failedOccurrences++
+                    val next = player.nextMediaItemIndex
+                    val blocked = http?.responseCode in setOf(401, 403, 429) ||
+                        listOf("HTTP 401", "HTTP 403", "HTTP 429", "browser verification").any { sourceError?.message?.contains(it, ignoreCase = true) == true }
+                    if (blocked || shouldPauseAfterPlaybackFailure(failedOccurrences, next != C.INDEX_UNSET && next != index)) {
+                        player.pause()
+                        val message = "There is a playback issue. Music will be paused."
+                        session.sendError(SessionError(SessionError.ERROR_IO, message))
+                        speech?.shutdown()
+                        val generation = ++announcementGeneration
+                        speech = TextToSpeech(this@EchoPlaybackService) { status ->
+                            if (status == TextToSpeech.SUCCESS && generation == announcementGeneration && !player.playWhenReady)
+                                speech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "playback-error")
+                        }
+                    } else {
+                        recoveryAttempts = 0
+                        skippingFailure = true
+                        try {
+                            player.seekTo(next, 0)
+                            player.prepare()
+                        } finally { skippingFailure = false }
+                    }
                 }
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
-                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) { queueWasSet = true; v2QueueRevision++ }
-                if (events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) || events.contains(Player.EVENT_REPEAT_MODE_CHANGED)) v2QueueRevision++
-                if (queueWasSet) persistQueue()
+                val timelineChanged = events.contains(Player.EVENT_TIMELINE_CHANGED)
+                if (timelineChanged) {
+                    queueWasSet = true; queueRestoreRevision++; v2QueueRevision++
+                    val expectedIds = pendingRestoredQueueIds
+                    val installedIds = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
+                    if (expectedIds != null && installedIds == expectedIds) {
+                        pendingRestoredShuffleOrder?.takeIf { it.size == player.mediaItemCount }?.let {
+                            this@EchoPlaybackService.player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(it, 0L))
+                        }
+                        pendingGroupRecoveryKey?.let { removeRecovery(it); pendingGroupRecoveryKey = null }
+                    } else {
+                        if (pendingGroupRecoveryKey != null) preserveActiveTransferOnNextPersist = true
+                        pendingGroupRecoveryKey = null
+                    }
+                    pendingRestoredShuffleOrder = null
+                    pendingRestoredQueueIds = null
+                }
+                if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) queueRestoreRevision++
+                if (events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) || events.contains(Player.EVENT_REPEAT_MODE_CHANGED)) {
+                    queueRestoreRevision++; v2QueueRevision++
+                }
+                if (queueWasSet) {
+                    persistQueue(preserveActiveTransfer = preserveActiveTransferOnNextPersist)
+                    preserveActiveTransferOnNextPersist = false
+                }
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                     listeningTracker.playing(player.currentMediaItem?.mediaId, player.duration, player.isPlaying, SystemClock.elapsedRealtime())
                 }
             }
         }
         player.addListener(playbackListener)
+        startupRestoreJob = scope.launch {
+            delay(150)
+            try {
+                if (preferences.getString("ids", null).isNullOrBlank() && readActiveTransfer() == null) return@launch
+                val restored = resumeQueue()
+                if (player.mediaItemCount == 0) {
+                    player.setMediaItems(restored.mediaItems, restored.startIndex, restored.startPositionMs)
+                    player.playWhenReady = false
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                session.sendError(SessionError(SessionError.ERROR_IO,
+                    "The saved queue could not be restored. Select a song to start a new queue."))
+            } finally { startupRestoreJob = null }
+        }
         scope.launch {
             while (true) {
                 delay(5_000)
@@ -330,7 +442,42 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession {
+        if (controllerInfo.packageName == packageName) {
+            taskRemovalGeneration++
+            taskRemovalPending = false
+            taskRemovalShutdown?.cancel()
+            taskRemovalShutdown = null
+        }
+        return session
+    }
+
+    override fun onTaskRemoved(rootIntent: android.content.Intent?) {
+        val generation = taskRemovalGeneration
+        scope.launch {
+            val keep = settings.keepBackground.first()
+            if (generation != taskRemovalGeneration) return@launch
+            if (keep) { super.onTaskRemoved(rootIntent); return@launch }
+            taskRemovalPending = true
+            finishTaskRemovalIfIdle()
+        }
+    }
+
+    private fun finishTaskRemovalIfIdle() {
+        if (!shouldStopAfterTaskRemoval(taskRemovalPending, player.isPlaying, player.playWhenReady, player.playbackState)) {
+            taskRemovalShutdown?.cancel()
+            taskRemovalShutdown = null
+            return
+        }
+        if (taskRemovalShutdown?.isActive == true) return
+        taskRemovalShutdown = scope.launch {
+            stopConnectedParticipationGracefully()
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (!shouldStopAfterTaskRemoval(taskRemovalPending, player.isPlaying, player.playWhenReady, player.playbackState)) return@launch
+            taskRemovalPending = false
+            stopSelf()
+        }
+    }
 
     private suspend fun startConnectedParticipation() {
         if (!connectedParticipation.enabled) return
@@ -425,6 +572,9 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         check(v2PreparingOperationId == null && v2Stage == null && v2ActivatingOperationId == null && v2Group == null) {
             "This device is preparing or following Play together; legacy controls are paused."
         }
+        recoveryJob?.cancel()
+        recoveryAttempts = 0
+        failedOccurrences = 0
         when (command.action) {
             ConnectedPlaybackAction.PLAY -> { if (player.playbackState == Player.STATE_IDLE) player.prepare(); player.play() }
             ConnectedPlaybackAction.PAUSE -> player.pause()
@@ -460,7 +610,8 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         engineFence()
     }
 
-    override suspend fun capabilities(): Set<String> = setOf(CONNECTED_V2_CAPABILITY_MOVE, CONNECTED_V2_CAPABILITY_GROUP)
+    override suspend fun capabilities(): Set<String> = setOf(CONNECTED_V2_CAPABILITY_MOVE, CONNECTED_V2_CAPABILITY_GROUP,
+        CONNECTED_V2_CAPABILITY_QUEUE, CONNECTED_V2_CAPABILITY_GROUP_QUEUE, CONNECTED_V2_CAPABILITY_SYNC)
 
     override suspend fun observe(): EngineObservation = withContext(Dispatchers.Main.immediate) { observeNow() }
 
@@ -556,11 +707,14 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         check(!offline.settings.value.offlineOnly) { "Turn off Offline mode before preparing shared playback" }
         v2PreparingOperationId = operationId
         try {
-            val items = queue.entries.map { entry ->
+            // Group activation stages only the current recording. Keep the full portable
+            // metadata queue for later timeline changes without resolving every future song.
+            val entriesToPrepare = if (group != null) queue.entries.take(1) else queue.entries
+            val items = entriesToPrepare.map { entry ->
                 val track = portableAndroidTrack(entry.recording)
                 resolve(track) ?: error("Could not prepare ${track.title} on this device")
             }
-            val activeItems = if (group != null) items.take(1) else items
+            val activeItems = items
             val stagingPlayer = buildPlaybackEngine(requestAudioFocus = false)
             try {
                 stagingPlayer.volume = 0f
@@ -603,7 +757,14 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         }
     }
 
-    override suspend fun activate(operationId: String, positionMs: Long, play: Boolean): EngineObservation = withContext(Dispatchers.Main.immediate) {
+    override suspend fun activate(operationId: String, positionMs: Long, play: Boolean): EngineObservation =
+        activateStagedQueue(operationId, positionMs, play, preserveMoveBackup = true)
+
+    override suspend fun activateQueueReplacement(operationId: String, positionMs: Long, play: Boolean): EngineObservation =
+        activateStagedQueue(operationId, positionMs, play, preserveMoveBackup = false)
+
+    private suspend fun activateStagedQueue(operationId: String, positionMs: Long, play: Boolean,
+        preserveMoveBackup: Boolean): EngineObservation = withContext(Dispatchers.Main.immediate) {
         val stage = v2Stage?.takeIf { it.operationId == operationId }
             ?: error("Playback preparation expired. Try again.")
         if (engineFence() != stage.expectedTarget) {
@@ -619,11 +780,11 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         val previousEnded = v2GroupEnded
         val priorPlayer = player
         val priorVolume = priorPlayer.volume
-        if (stage.group == null || creatingGroupBackup) {
+        if (stage.group == null && preserveMoveBackup || creatingGroupBackup) {
             val backup = capturePlaybackBackup()
             persistRecovery(backupKey, backup)
-            if (stage.group == null) displacedV2[operationId] = backup
-            else groupV2Backups[stage.group.groupId] = backup
+            if (stage.group == null && preserveMoveBackup) displacedV2[operationId] = backup
+            else stage.group?.let { groupV2Backups[it.groupId] = backup }
         }
         if (engineFence() != stage.expectedTarget) {
             if (stage.group == null) displacedV2.remove(operationId)
@@ -668,7 +829,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 positionMs = stagedPlayer.currentPosition.coerceAtLeast(0), playing = stagedPlayer.isPlaying,
                 ready = stagedPlayer.playbackState == Player.STATE_READY, ended = false)
             validateEngineObservation(observed)
-            if (stage.group == null) connectedParticipation.updateDisplacedMoveOperationId(latestDisplacedMoveOperationId())
+            if (stage.group == null && preserveMoveBackup) connectedParticipation.updateDisplacedMoveOperationId(latestDisplacedMoveOperationId())
             v2ActivatingOperationId = null
             priorPlayer.release()
             observed
@@ -812,9 +973,9 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
             player.currentPosition.coerceAtLeast(0), player.repeatMode, player.shuffleModeEnabled, order)
     }
 
-    private suspend fun restoreBackupPaused(backup: PlaybackBackup) {
+    private suspend fun backupMediaItems(backup: PlaybackBackup): List<MediaItem> {
         val library = repository.tracks.first()
-        val items = backup.items.mapIndexed { index, row ->
+        return backup.items.mapIndexed { index, row ->
             val track = when {
                 row.provider == "youtube" && row.key.matches(Regex("youtube:[A-Za-z0-9_-]{11}")) ->
                     Track(row.key, row.title, row.artist, row.album, row.durationMs, provider = "youtube",
@@ -823,6 +984,14 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                     ?: error("Queue position ${index + 1} (${row.title}): its local recording is no longer available")
             }
             resolve(track) ?: error("Queue position ${index + 1} (${row.title}) could not be restored on this device")
+        }
+    }
+
+    private suspend fun restoreBackupPaused(backup: PlaybackBackup, expectedRestoreRevision: Long? = null) {
+        val items = backupMediaItems(backup)
+        check(expectedRestoreRevision == null || canApplyQueueRestore(expectedRestoreRevision,
+            queueRestoreRevision, player.mediaItemCount == 0)) {
+            "Playback changed while its previous queue was being restored"
         }
         v2Stage?.stagingPlayer?.release(); v2Stage = null
         if (items.isEmpty()) {
@@ -960,6 +1129,9 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
 
     override fun onDestroy() {
         sleepTimer.cancel()
+        announcementGeneration++
+        speech?.shutdown()
+        speech = null
         stopConnectedParticipation()
         connectedParticipation.detachNativeBridge(this)
         v2Stage?.stagingPlayer?.release()
@@ -973,15 +1145,19 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         super.onDestroy()
     }
 
-    private fun persistQueue() {
+    private fun persistQueue(preserveActiveTransfer: Boolean = false) {
         val ids = JSONArray()
+        val order = JSONArray()
         repeat(player.mediaItemCount) { ids.put(player.getMediaItemAt(it).mediaId) }
+        (if (player.shuffleModeEnabled) fullShuffleOrder(player) else List(player.mediaItemCount) { it })
+            .forEach(order::put)
         preferences.edit().putString("ids", ids.toString())
             .putInt("index", player.currentMediaItemIndex.coerceAtLeast(0))
             .putLong("position", player.currentPosition.coerceAtLeast(0))
             .putInt("repeat", player.repeatMode)
-            .putBoolean("shuffle", player.shuffleModeEnabled).apply()
-        runCatching { persistActiveTransfer() }.onFailure {
+            .putBoolean("shuffle", player.shuffleModeEnabled)
+            .putString("order", order.toString()).apply()
+        if (!preserveActiveTransfer) runCatching { persistActiveTransfer() }.onFailure {
             if (v2Queue != null) runCatching { session.sendError(SessionError(SessionError.ERROR_IO,
                 "The shared queue could not be saved for playback recovery.")) }
         }
@@ -1021,15 +1197,28 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
     }
 
     private suspend fun resumeQueue(): MediaSession.MediaItemsWithStartPosition {
+        val restoreRevision = queueRestoreRevision
+        check(player.mediaItemCount == 0) { "Playback already has a queue; keeping the current queue" }
         readActiveTransfer()?.takeIf { it.group != null }?.let { saved ->
             val ref = requireNotNull(saved.group)
             val backup = readRecovery(groupRecoveryKey(ref.groupId))
                 ?: error("The independent queue for the previous Play together session is unavailable")
-            restoreBackupPaused(backup)
-            removeRecovery(groupRecoveryKey(ref.groupId))
-            return MediaSession.MediaItemsWithStartPosition(
-                List(player.mediaItemCount) { player.getMediaItemAt(it) },
-                player.currentMediaItemIndex.coerceAtLeast(0), player.currentPosition.coerceAtLeast(0))
+            val items = backupMediaItems(backup)
+            require(items.isNotEmpty() && backup.index in items.indices) {
+                "The saved independent queue for the previous Play together session is empty or invalid"
+            }
+            check(canApplyQueueRestore(restoreRevision, queueRestoreRevision, player.mediaItemCount == 0)) {
+                "Playback changed while its previous queue was being restored; keeping the current queue"
+            }
+            val order = backup.shuffleOrder.takeIf { it.size == items.size && it.toSet() == items.indices.toSet() }
+                ?: items.indices.toList()
+            player.repeatMode = backup.repeatMode.takeIf { it in Player.REPEAT_MODE_OFF..Player.REPEAT_MODE_ALL }
+                ?: Player.REPEAT_MODE_OFF
+            player.shuffleModeEnabled = backup.shuffleEnabled
+            pendingRestoredShuffleOrder = order.toIntArray()
+            pendingRestoredQueueIds = items.map { it.mediaId }
+            pendingGroupRecoveryKey = groupRecoveryKey(ref.groupId)
+            return MediaSession.MediaItemsWithStartPosition(items, backup.index, backup.positionMs)
         }
         val ids = try {
             val stored = JSONArray(preferences.getString("ids", "[]"))
@@ -1041,16 +1230,24 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         val resolved = mutableMapOf<String, MediaItem>()
         for (id in ids.distinct()) {
             val track = tracks[id] ?: continue
-            resolve(track)?.let { resolved[id] = it }
+            resolved[id] = resolve(track) ?: error("A saved queue recording could not be prepared; the saved queue was kept")
         }
         val restored = restoreQueue(ids, preferences.getInt("index", 0),
             preferences.getLong("position", 0), resolved.keys)
             ?: throw IllegalStateException("No playable saved queue. Select a song from the library.")
+        check(canApplyQueueRestore(restoreRevision, queueRestoreRevision, player.mediaItemCount == 0)) {
+            "Playback changed while its saved queue was being restored; keeping the current queue"
+        }
         player.repeatMode = preferences.getInt("repeat", Player.REPEAT_MODE_OFF)
             .takeIf { it in Player.REPEAT_MODE_OFF..Player.REPEAT_MODE_ALL } ?: Player.REPEAT_MODE_OFF
+        val savedOrder = runCatching {
+            val json = JSONArray(preferences.getString("order", "[]"))
+            List(json.length()) { json.getInt(it) }
+        }.getOrDefault(emptyList())
+        pendingRestoredShuffleOrder = restoredShuffleOrder(savedOrder, restored.originalIndices).toIntArray()
+        pendingRestoredQueueIds = restored.ids
         player.shuffleModeEnabled = preferences.getBoolean("shuffle", false)
         if (active != null) {
-            player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(IntArray(restored.ids.size) { it }, 0L))
             v2Queue = active.queue
             v2Group = null
         }
@@ -1129,6 +1326,32 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         else -> tracksFor(parentId)?.map(Track::toMediaItem)
     }
 
+    private suspend fun portableQueueFromArgs(args: Bundle): TransferQueue {
+        val ids = args.getStringArrayList(QueueCommands.TRACK_IDS) ?: error("Missing playlist occurrences")
+        require(ids.isNotEmpty() && ids.size <= 10_000 && ids.sumOf { it.length.toLong() } <= 100_000 &&
+            ids.all { it.isNotBlank() && it.length <= 512 }) { "The selected playlist queue is too large or invalid" }
+        val startIndex = args.getInt(QueueCommands.START_INDEX, -1)
+        require(startIndex in ids.indices) { "Select a song before routing the queue" }
+        val tracks = repository.tracks.first().associateBy(Track::id)
+        val occurrences = ids.map { id -> tracks[id] ?: error("A selected song is no longer in this library") }
+        return portableTransferQueue(occurrences, startIndex)
+    }
+
+    private fun queueCaptureJson(capture: EngineCapture): String {
+        val value = JSONObject().put("fence", JSONObject().put("sessionId", capture.fence.sessionId)
+            .put("queueRevision", capture.fence.queueRevision).put("occurrenceRevision", capture.fence.occurrenceRevision)
+            .put("transportRevision", capture.fence.transportRevision))
+            .put("queue", JSONObject().put("entries", JSONArray().also { rows -> capture.queue.entries.forEach { entry ->
+                rows.put(JSONObject().put("id", entry.id).put("recording", JSONObject().put("id", entry.recording.id)
+                    .put("title", entry.recording.title).put("artist", entry.recording.artist)
+                    .put("durationMs", entry.recording.durationMs)))
+            } }).put("repeatMode", capture.queue.repeatMode.name).put("shuffleEnabled", capture.queue.shuffleEnabled))
+            .put("positionMs", capture.positionMs).put("playing", capture.playing)
+        val serialized = value.toString()
+        require(serialized.toByteArray(Charsets.UTF_8).size <= 128 * 1024) { "The selected player's queue is too large to display" }
+        return serialized
+    }
+
     private inner class LibraryCallback : MediaLibrarySession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             if (controller.packageName != packageName && !controller.isTrusted) return MediaSession.ConnectionResult.reject()
@@ -1144,6 +1367,9 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                     .add(SessionCommand(QueueCommands.CONNECTED_MOVE, Bundle.EMPTY))
                     .add(SessionCommand(QueueCommands.CONNECTED_TOGETHER, Bundle.EMPTY))
                     .add(SessionCommand(QueueCommands.CONNECTED_GROUP_ACTION, Bundle.EMPTY))
+                    .add(SessionCommand(QueueCommands.CONNECTED_PLAY_QUEUE_ON, Bundle.EMPTY))
+                    .add(SessionCommand(QueueCommands.CONNECTED_READ_REMOTE_QUEUE, Bundle.EMPTY))
+                    .add(SessionCommand(QueueCommands.CONNECTED_REPLACE_GROUP_QUEUE, Bundle.EMPTY))
                     .add(SessionCommand(QueueCommands.CONNECTED_RESTORE_PREVIOUS, Bundle.EMPTY))
                     .add(SessionCommand(QueueCommands.CONNECTED_REMOTE_COMMAND, Bundle.EMPTY)).build())
             }
@@ -1158,6 +1384,15 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                     Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD,
                     Player.COMMAND_SET_REPEAT_MODE, Player.COMMAND_SET_SHUFFLE_MODE,
                     Player.COMMAND_CHANGE_MEDIA_ITEMS, Player.COMMAND_PREPARE)) return SessionResult.RESULT_ERROR_NOT_SUPPORTED
+            if (playerCommand in setOf(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_PREPARE, Player.COMMAND_STOP,
+                    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_CHANGE_MEDIA_ITEMS,
+                    Player.COMMAND_SET_REPEAT_MODE, Player.COMMAND_SET_SHUFFLE_MODE)) {
+                recoveryJob?.cancel()
+                recoveryAttempts = 0
+                failedOccurrences = 0
+            }
             return SessionResult.RESULT_SUCCESS
         }
 
@@ -1213,9 +1448,67 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                     }
                     QueueCommands.CONNECTED_GROUP_ACTION -> {
                         val action = GroupActionV2.valueOf(args.getString(QueueCommands.CONNECTED_ACTION).orEmpty())
+                        val expectedGroupId = args.getString(QueueCommands.CONNECTED_GROUP_ID)
+                        val expectedGroup = expectedGroupId?.let {
+                            GroupRef(it, args.getLong(QueueCommands.CONNECTED_GROUP_EPOCH))
+                        }
                         (connectedV2 ?: error("Connected playback is still starting")).requestGroup(action,
-                            args.getLong(QueueCommands.CONNECTED_POSITION, 0L))
+                            args.getLong(QueueCommands.CONNECTED_POSITION, 0L), expectedGroup,
+                            args.getLong(QueueCommands.CONNECTED_GROUP_SEQUENCE).takeIf {
+                                args.containsKey(QueueCommands.CONNECTED_GROUP_SEQUENCE)
+                            }, args.getString(QueueCommands.CONNECTED_GROUP_OCCURRENCE_ID))
                         return@future SessionResult(SessionResult.RESULT_SUCCESS)
+                    }
+                    QueueCommands.CONNECTED_PLAY_QUEUE_ON -> {
+                        val targetId = args.getString(QueueCommands.CONNECTED_TARGET_ID).orEmpty()
+                        val targetSession = args.getString(QueueCommands.CONNECTED_TARGET_SESSION).orEmpty()
+                        val targetFence = EngineFence(args.getString(QueueCommands.CONNECTED_TARGET_FENCE_SESSION).orEmpty(),
+                            args.getLong(QueueCommands.CONNECTED_TARGET_QUEUE_REVISION, -1L),
+                            args.getLong(QueueCommands.CONNECTED_TARGET_OCCURRENCE_REVISION, -1L),
+                            args.getLong(QueueCommands.CONNECTED_TARGET_TRANSPORT_REVISION, -1L)).also(::validateEngineFence)
+                        require(targetSession == targetFence.sessionId) { "The selected player's session changed; select it again" }
+                        val queue = portableQueueFromArgs(args)
+                        val result = (connectedV2 ?: error("Connected playback is still starting")).playQueueOn(
+                            targetId, targetSession, targetFence, queue)
+                        return@future SessionResult(SessionResult.RESULT_SUCCESS, Bundle().apply {
+                            putString(QueueCommands.CONNECTED_OPERATION_ID, result.id)
+                            putString(QueueCommands.CONNECTED_OPERATION_STATUS, result.status.name)
+                            putString(QueueCommands.CONNECTED_OPERATION_REASON, result.reason.orEmpty())
+                        })
+                    }
+                    QueueCommands.CONNECTED_READ_REMOTE_QUEUE -> {
+                        val targetId = args.getString(QueueCommands.CONNECTED_TARGET_ID).orEmpty()
+                        val targetSession = args.getString(QueueCommands.CONNECTED_TARGET_SESSION).orEmpty()
+                        val targetFence = EngineFence(args.getString(QueueCommands.CONNECTED_TARGET_FENCE_SESSION).orEmpty(),
+                            args.getLong(QueueCommands.CONNECTED_TARGET_QUEUE_REVISION, -1L),
+                            args.getLong(QueueCommands.CONNECTED_TARGET_OCCURRENCE_REVISION, -1L),
+                            args.getLong(QueueCommands.CONNECTED_TARGET_TRANSPORT_REVISION, -1L)).also(::validateEngineFence)
+                        require(targetSession == targetFence.sessionId) { "The selected player's session changed; select it again" }
+                        val client = connectedV2 ?: error("Connected playback is still starting")
+                        val capture = client.readRemoteQueue(targetId, targetSession, targetFence)
+                        val operation = client.state.value.queueOperation
+                        return@future SessionResult(SessionResult.RESULT_SUCCESS, Bundle().apply {
+                            putString(QueueCommands.CONNECTED_OPERATION_ID, operation?.id.orEmpty())
+                            putString(QueueCommands.CONNECTED_OPERATION_STATUS, "COMPLETE")
+                            putString(QueueCommands.CONNECTED_QUEUE_CAPTURE_JSON, queueCaptureJson(capture))
+                        })
+                    }
+                    QueueCommands.CONNECTED_REPLACE_GROUP_QUEUE -> {
+                        val groupId = args.getString(QueueCommands.CONNECTED_GROUP_ID).orEmpty()
+                        val epoch = args.getLong(QueueCommands.CONNECTED_GROUP_EPOCH, -1L)
+                        val sequence = args.getLong(QueueCommands.CONNECTED_GROUP_SEQUENCE, -1L)
+                        require(groupId.matches(Regex("[0-9a-fA-F-]{36}")) && epoch > 0 && sequence >= 0) {
+                            "Play together changed; reopen its queue and try again"
+                        }
+                        val queue = portableQueueFromArgs(args)
+                        val result = (connectedV2 ?: error("Connected playback is still starting")).replaceGroupQueue(
+                            GroupRef(groupId, epoch), sequence, queue)
+                        return@future SessionResult(SessionResult.RESULT_SUCCESS, Bundle().apply {
+                            putString(QueueCommands.CONNECTED_OPERATION_ID, result.id)
+                            putString(QueueCommands.CONNECTED_OPERATION_STATUS, result.status.name)
+                            putString(QueueCommands.CONNECTED_OPERATION_REASON, result.reason.orEmpty())
+                            putLong(QueueCommands.CONNECTED_OPERATION_SEQUENCE, result.sequence ?: -1L)
+                        })
                     }
                     QueueCommands.CONNECTED_REMOTE_COMMAND -> {
                         check(v2Group == null && v2PreparingOperationId == null && v2Stage == null && v2ActivatingOperationId == null) {
@@ -1308,6 +1601,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
 
         override fun onAddMediaItems(mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> = scope.future {
+            queueRestoreRevision++
             recoveryJob?.cancel()
             val all = repository.tracks.first().associateBy(Track::id)
             val result = mutableListOf<MediaItem>()
@@ -1328,7 +1622,16 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
 
         override fun onPlaybackResumption(mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
-            resumeQueue()
+            startupRestoreJob?.cancel()
+            startupRestoreJob = null
+            if (player.mediaItemCount > 0) {
+                val items = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+                pendingRestoredQueueIds = items.map { it.mediaId }
+                pendingRestoredShuffleOrder = (if (player.shuffleModeEnabled) fullShuffleOrder(player)
+                    else items.indices.toList()).toIntArray()
+                MediaSession.MediaItemsWithStartPosition(items,
+                    player.currentMediaItemIndex.coerceAtLeast(0), player.currentPosition.coerceAtLeast(0))
+            } else resumeQueue()
         }
     }
 }

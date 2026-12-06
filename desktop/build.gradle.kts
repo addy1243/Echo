@@ -1,3 +1,5 @@
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -26,6 +28,7 @@ dependencies {
     implementation(project(":core"))
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
+    implementation(compose.materialIconsExtended)
     implementation(libs.coroutines.core)
     implementation(libs.okhttp)
     implementation(libs.newpipe.extractor)
@@ -35,7 +38,30 @@ dependencies {
     testImplementation(libs.junit)
 }
 
-sourceSets.main { resources.srcDir(rootProject.file("licenses")) }
+val desktopOAuthValue = providers.environmentVariable("ECHO_DESKTOP_GOOGLE_CLIENT_SECRET")
+val desktopOAuthResources = layout.buildDirectory.dir("generated/desktop-oauth")
+val generateDesktopOAuth = tasks.register("generateDesktopOAuth") {
+    inputs.property("configurationFingerprint", desktopOAuthValue.map { value ->
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).toList()
+    }.orElse(emptyList()))
+    outputs.dir(desktopOAuthResources)
+    doLast {
+        val output = desktopOAuthResources.get().file("echo-desktop-oauth-client").asFile
+        val value = desktopOAuthValue.orNull
+        if (value == null) {
+            Files.deleteIfExists(output.toPath())
+        } else {
+            require(value.matches(Regex("[A-Za-z0-9_-]{1,4096}"))) { "Invalid Echo Desktop OAuth client value" }
+            output.parentFile.mkdirs()
+            output.writeText(value)
+        }
+    }
+}
+
+sourceSets.main {
+    resources.srcDir(rootProject.file("licenses"))
+    resources.srcDir(generateDesktopOAuth)
+}
 
 compose.desktop {
     application {
@@ -79,6 +105,45 @@ tasks.register<JavaExec>("playbackCheck") {
             jvmArgs("--limit-modules=${modules.joinToString(",")}")
         }
     }
+}
+
+tasks.register<JavaExec>("realVideoAcceptanceCheck") {
+    group = "verification"
+    description = "Opt-in native YouTube audio-video-audio acceptance check using temporary playback state."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.echo.desktop.RealVideoAcceptanceCheckKt")
+    jvmArgs("--add-modules=jdk.httpserver")
+    doFirst {
+        require(providers.gradleProperty("echoRealVideoAcceptance").orNull == "true") {
+            "Pass -PechoRealVideoAcceptance=true to run the live native video check."
+        }
+    }
+}
+
+tasks.register<JavaExec>("realVideoAcceptanceCheck") {
+    group = "verification"
+    description = "Opt-in native YouTube audio-video-audio acceptance check using temporary playback state."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.echo.desktop.RealVideoAcceptanceCheckKt")
+    jvmArgs("--add-modules=jdk.httpserver")
+    doFirst {
+        require(providers.gradleProperty("echoRealVideoAcceptance").orNull == "true") {
+            "Pass -PechoRealVideoAcceptance=true to run the live native video check."
+        }
+    }
+}
+
+tasks.register<JavaExec>("stageCinemaNativeCheck") {
+    group = "verification"
+    description = "Interactive Windows Stage Cinema VLC acceptance with -PechoNativeCinemaVideo=<YouTube ID>."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.echo.desktop.StageCinemaNativeCheckKt")
+    jvmArgs("--add-modules=jdk.httpserver")
+    val video = providers.gradleProperty("echoNativeCinemaVideo")
+    doFirst { args(video.orNull ?: error("Set -PechoNativeCinemaVideo to the 11-character YouTube video ID.")) }
 }
 
 tasks.register<JavaExec>("firebaseReadinessCheck") {

@@ -10,6 +10,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryRepositoryTest {
+    @Test fun linkedRefreshPreservesDuplicatesAndRejectsLocalEdits() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+        try {
+            val repository = LibraryRepository(context, database)
+            val a = Track("youtube:a", "A", "Artist", provider = "youtube")
+            val b = Track("youtube:b", "B", "Artist", provider = "youtube")
+            val id = repository.importLinkedYouTubePlaylist("https://www.youtube.com/playlist?list=PLabcdefghijk", "Linked", listOf(a, b, a))
+            val source = repository.linkedYouTubePlaylists().single()
+            repository.refreshLinkedYouTubePlaylist(source, listOf(b, a, b))
+            assertEquals(listOf("youtube:b", "youtube:a", "youtube:b"), repository.playlistTracks(id).map { it.id })
+            val next = repository.linkedYouTubePlaylists().single()
+            repository.removeFromPlaylist(id, 0)
+            assertTrue(runCatching { repository.refreshLinkedYouTubePlaylist(next, listOf(a)) }.isFailure)
+            assertEquals(listOf("youtube:a", "youtube:b"), repository.playlistTracks(id).map { it.id })
+            repository.deletePlaylist(id)
+            assertTrue(repository.linkedYouTubePlaylists().isEmpty())
+        } finally { database.close() }
+    }
     @Test fun automaticMatchesPreserveOccurrencesAndRejectStaleEdits() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val database = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()

@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
+import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.compose.*
 import coil.compose.AsyncImage
 import dev.echo.core.Playlist
@@ -54,17 +56,74 @@ private val Violet = Color(0xFFBFA4FF)
 private val Ink = Color(0xFF101014)
 
 @Composable
-fun EchoApp(vm: EchoViewModel) {
-    dev.echo.app.account.AccountSyncHost(vm)
+private fun rememberArtworkAccent(uri: String?): Color {
+    val context = LocalContext.current
+    var accent by remember { mutableStateOf(Violet) }
+    LaunchedEffect(uri, context) {
+        accent = Violet
+        if (uri.isNullOrBlank()) return@LaunchedEffect
+        val result = try {
+            coil.Coil.imageLoader(context).execute(coil.request.ImageRequest.Builder(context).data(uri).allowHardware(false).build())
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { null } as? coil.request.SuccessResult ?: return@LaunchedEffect
+        val bitmap = result.drawable.toBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888)
+        var red = 0L; var green = 0L; var blue = 0L; var count = 0
+        for (y in 0 until bitmap.height step 3) for (x in 0 until bitmap.width step 3) {
+            val pixel = bitmap.getPixel(x, y)
+            red += android.graphics.Color.red(pixel); green += android.graphics.Color.green(pixel); blue += android.graphics.Color.blue(pixel); count++
+        }
+        if (count > 0) {
+            val sampled = Color(android.graphics.Color.rgb((red / count).toInt(), (green / count).toInt(), (blue / count).toInt()))
+            // Keep the palette readable on both light and dark surfaces.
+            accent = androidx.compose.ui.graphics.lerp(sampled, if (brightnessForPalette(sampled) < .45f) Color.White else Color.Black, .22f)
+        }
+    }
+    return accent
+}
+
+private fun brightnessForPalette(color: Color): Float = .299f * color.red + .587f * color.green + .114f * color.blue
+
+@Composable
+fun EchoApp(vm: EchoViewModel, showTutorial: Boolean = true) {
+    if (!BuildConfig.STAGING) dev.echo.app.account.AccountSyncHost(vm)
     val connected by vm.connectedPlaybackState.collectAsStateWithLifecycle()
+    val connectedV2 by vm.connectedPlaybackV2State.collectAsStateWithLifecycle()
     val selectedPlaybackTargetId by vm.selectedConnectedPlaybackTargetId.collectAsStateWithLifecycle()
     val connectedPlaybackEnabled by vm.connectedPlaybackEnabled.collectAsStateWithLifecycle()
     val nav = rememberNavController()
+    val context = LocalContext.current
+    val tutorialPrefs = remember(context) { context.getSharedPreferences("echo-onboarding", android.content.Context.MODE_PRIVATE) }
+    var tutorialPage by rememberSaveable { mutableIntStateOf(tutorialPrefs.getInt("page", 0).coerceIn(0, 4)) }
+    var tutorialVisible by remember { mutableStateOf(!tutorialPrefs.getBoolean("complete", false)) }
+    var tutorialSaveFailed by rememberSaveable { mutableStateOf(false) }
+    var spotifySearchPrefill by rememberSaveable { mutableStateOf("") }
     val entry by nav.currentBackStackEntryAsState()
     LaunchedEffect(vm.requestedDownloads, entry) {
         if (vm.requestedDownloads && entry != null) { nav.navigate("downloads") { launchSingleTop = true }; vm.requestedDownloads = false }
     }
     val route = entry?.destination?.route ?: "home"
+    val standbyPreferences = remember(context) { StageStandbyPreferences(context) }
+    var standbySettings by remember(standbyPreferences) { mutableStateOf(standbyPreferences.read()) }
+    val activity = context as? MainActivity
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(route, standbySettings, activity, lifecycle) {
+        if (activity == null || !standbySettings.automaticEnabled) return@LaunchedEffect
+        while (true) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val foreground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && activity.hasWindowFocus()
+            if (route != "stage-standby" && (!showTutorial || !tutorialVisible) &&
+                activity.standbyClock.shouldEnter(
+                    standbySettings,
+                    now,
+                    if (foreground) readStageChargingState(context) else null,
+                )) {
+                activity.standbyClock.recordInteraction(now)
+                nav.navigate("stage-standby") { launchSingleTop = true }
+            }
+            delay(1000)
+        }
+    }
     val activeTab = when { route.startsWith("playlist/") -> "library"; route.startsWith("discover") -> "home"; else -> route }
     val tracks by vm.tracks.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
@@ -83,7 +142,6 @@ fun EchoApp(vm: EchoViewModel) {
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }.toTypedArray())
     }
-    val context = LocalContext.current
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.runAction("File added to library") {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -101,11 +159,58 @@ fun EchoApp(vm: EchoViewModel) {
         }
     }
     LaunchedEffect(vm.message) { vm.message?.let { snackbar.showSnackbar(it); vm.message = null } }
-    MaterialTheme(colorScheme = darkColorScheme(primary = Violet, secondary = Color(0xFF8CDBCD), background = Ink, surface = Color(0xFF19191F))) {
+    val appearance by vm.settings.appearance.collectAsStateWithLifecycle("artwork")
+    val accentName by vm.settings.guiAccent.collectAsStateWithLifecycle("violet")
+    val brightness by vm.settings.brightness.collectAsStateWithLifecycle("dark")
+    val focusedArtwork = rememberPlayerPresentation(vm, tracks).artworkUri
+    val artworkAccent = rememberArtworkAccent(focusedArtwork)
+    val accent = if (appearance == "artwork") artworkAccent else when (accentName) {
+        "teal" -> Color(0xFF55C9B1); "rose" -> Color(0xFFE78EA8); "amber" -> Color(0xFFFFC15A)
+        else -> if (accentName.startsWith("#")) runCatching { Color(android.graphics.Color.parseColor(accentName)) }.getOrDefault(Violet) else Violet
+    }
+    val light = brightness == "light"
+    var readableAccent = accent
+    repeat(12) {
+        if (light && readableAccent.luminance() > .18f) readableAccent = androidx.compose.ui.graphics.lerp(readableAccent, Color.Black, .12f)
+        if (!light && readableAccent.luminance() < .36f) readableAccent = androidx.compose.ui.graphics.lerp(readableAccent, Color.White, .12f)
+    }
+    val surface = if (light) Color.White else Color(0xFF19191F)
+    val onSurface = if (light) Ink else Color.White
+    val themedSurface = androidx.compose.ui.graphics.lerp(surface, accent, .06f)
+    val colors = if (light) lightColorScheme(primary = readableAccent, onPrimary = Color.White,
+        primaryContainer = androidx.compose.ui.graphics.lerp(surface, accent, .16f), onPrimaryContainer = onSurface,
+        secondaryContainer = androidx.compose.ui.graphics.lerp(surface, accent, .12f), onSecondaryContainer = onSurface,
+        surfaceVariant = themedSurface, onSurfaceVariant = onSurface,
+        background = androidx.compose.ui.graphics.lerp(Color.White, accent, .04f),
+        surface = androidx.compose.ui.graphics.lerp(Color.White, accent, .07f))
+        else darkColorScheme(primary = readableAccent, onPrimary = Color.Black,
+            primaryContainer = androidx.compose.ui.graphics.lerp(surface, accent, .22f), onPrimaryContainer = onSurface,
+            secondaryContainer = androidx.compose.ui.graphics.lerp(surface, accent, .16f), onSecondaryContainer = onSurface,
+            surfaceVariant = themedSurface, onSurfaceVariant = onSurface,
+            background = androidx.compose.ui.graphics.lerp(Ink, accent, .04f),
+            surface = androidx.compose.ui.graphics.lerp(surface, accent, .06f))
+    MaterialTheme(colorScheme = colors) {
+        if (showTutorial && tutorialVisible) EchoTutorial(
+            page = tutorialPage,
+            saveFailed = tutorialSaveFailed,
+            onNext = {
+                if (tutorialPage == 4) {
+                    if (tutorialPrefs.edit().putBoolean("complete", true).remove("page").commit()) tutorialVisible = false
+                    else tutorialSaveFailed = true
+                } else {
+                    tutorialPage++
+                    tutorialPrefs.edit().putInt("page", tutorialPage).apply()
+                }
+            },
+            onSkip = {
+                if (tutorialPrefs.edit().putBoolean("complete", true).remove("page").commit()) tutorialVisible = false
+                else tutorialSaveFailed = true
+            }
+        )
         UpdatePrompt(vm)
-        Scaffold(
+        Scaffold(containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbar) },
-            topBar = { if (route != "player") TopAppBar(title = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.GraphicEq, null, tint = Violet); Spacer(Modifier.width(10.dp)); Text("echo", fontWeight = FontWeight.Bold, letterSpacing = 2.sp) } },
+            topBar = { if (route !in listOf("player", "stage-standby")) TopAppBar(title = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(10.dp)); Text("echo", fontWeight = FontWeight.Bold, letterSpacing = 2.sp) } },
                 navigationIcon = { if (route !in listOf("home", "search", "library", "profile", "settings")) IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     if (connectedPlaybackEnabled || connected.devices.any { it.id != vm.connectedPlaybackDeviceIdForUi }) {
@@ -113,19 +218,21 @@ fun EchoApp(vm: EchoViewModel) {
                     }
                     IconButton(onClick = { nav.navigate("settings") { launchSingleTop = true } }) { Icon(Icons.Default.Settings, "Settings") }
                 }) },
-            bottomBar = { if (route != "player") Column {
-                if (vm.current != null || selectedPlaybackTargetId != null) MiniPlayer(vm, tracks) { nav.navigate("player") { launchSingleTop = true } }
+            bottomBar = { if (route !in listOf("player", "stage-standby")) Column {
+                if (vm.current != null || selectedPlaybackTargetId != null || connectedV2.group != null ||
+                    connectedPlaybackEnabled && connected.devices.isNotEmpty() || BuildConfig.STAGING && connected.devices.isNotEmpty()) PlayerDock(vm, tracks) { nav.navigate("player") { launchSingleTop = true } }
                 Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).navigationBarsPadding().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf(Triple("home", "Home", Icons.Default.Home), Triple("search", "Search", Icons.Default.Search), Triple("library", "Library", Icons.Default.LibraryMusic), Triple("profile", "Profile", Icons.Default.Person)).forEach { (key, label, icon) ->
                         Column(Modifier.weight(1f).fillMaxHeight().testTag("tab-$key").selectable(selected = activeTab == key, role = Role.Tab, onClick = {
                             nav.navigate(key) { popUpTo("home"); launchSingleTop = true }
                         }), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            Icon(icon, null, tint = if (activeTab == key) Violet else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(21.dp))
-                            Text(label, fontSize = 11.sp, fontWeight = if (activeTab == key) FontWeight.Bold else FontWeight.Normal, color = if (activeTab == key) Violet else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(icon, null, tint = if (activeTab == key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(21.dp))
+                            Text(label, fontSize = 11.sp, fontWeight = if (activeTab == key) FontWeight.Bold else FontWeight.Normal, color = if (activeTab == key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             } },
+            floatingActionButton = { if (BuildConfig.STAGING && route !in listOf("player", "stage-standby")) StageAdminControls(vm.stage) }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
                 (credentialError ?: historyError)?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
@@ -140,20 +247,28 @@ fun EchoApp(vm: EchoViewModel) {
                             { tab -> nav.navigate("discover?tab=$tab") },
                             { nav.navigate("playlist/$it") }, { nav.navigate("library") }, { nav.navigate("search") })
                     }
-                    composable("search") { SearchScreen(vm, tracks, playlists, favorites) }
+                    composable("search") { SearchScreen(vm, tracks, playlists, favorites, spotifySearchPrefill) { spotifySearchPrefill = "" } }
+                    composable("spotify-data") { SpotifyDataScreen { query -> spotifySearchPrefill = query; nav.navigate("search") { launchSingleTop = true } } }
                     composable("discover?tab={tab}", arguments = listOf(androidx.navigation.navArgument("tab") { type = androidx.navigation.NavType.IntType; defaultValue = 0 })) { back ->
                         DiscoveryScreen(vm, playlists, favorites, back.arguments?.getInt("tab") ?: 0)
                     }
                     composable("library") { LibraryScreen(vm, tracks, playlists, favorites, scan, { filePicker.launch(arrayOf("audio/*")) }, { nav.navigate("playlist/$it") }) }
                     composable("playlist/{id}") { back ->
                         val id = back.arguments?.getString("id").orEmpty()
-                        PlaylistScreen(vm, id, playlists.find { it.id == id }, tracks, playlists, favorites)
+                        PlaylistScreen(vm, id, playlists.find { it.id == id }, tracks, playlists, favorites) {
+                            if (nav.currentBackStackEntry?.destination?.route == "playlist/{id}" &&
+                                nav.currentBackStackEntry?.arguments?.getString("id") == id) nav.popBackStack()
+                        }
                     }
-                    composable("player") { PlayerScreen(vm, tracks, playlists, favorites) { nav.popBackStack() } }
+                    composable("player") { FullPlayer(vm, tracks, playlists, favorites, openStandby = { nav.navigate("stage-standby") }) { nav.popBackStack() } }
+                    composable("stage-standby") { StageStandbyScreen(vm) {
+                        activity?.standbyClock?.recordInteraction(android.os.SystemClock.elapsedRealtime())
+                        nav.popBackStack()
+                    } }
                     composable("profile") { ProfileScreen(vm) }
-                    composable("settings") { SettingsScreen(vm, { nav.navigate("history") }, { nav.navigate("downloads") }, { nav.navigate("licenses") }, { nav.navigate("profile") }) }
+                    composable("settings") { SettingsScreen(vm, { nav.navigate("history") }, { nav.navigate("downloads") }, { nav.navigate("licenses") }, { nav.navigate("profile") }, { nav.navigate("spotify-data") }, { nav.navigate("stage-standby") }, standbySettings) { value -> standbySettings = value; standbyPreferences.update(value); activity?.standbyClock?.recordInteraction(android.os.SystemClock.elapsedRealtime()) } }
                     composable("licenses") { LicensesScreen() }
-                    composable("history") { HistoryScreen(vm) }
+                    composable("history") { HistoryScreen(vm) { nav.navigate("spotify-data") } }
                     composable("downloads") { DownloadsScreen(vm) }
                 }
             }
@@ -165,7 +280,7 @@ fun EchoApp(vm: EchoViewModel) {
     vm: EchoViewModel, tracks: List<Track>, playlists: List<Playlist>, favorites: Set<String>, recent: List<Track>,
     scan: () -> Unit, discover: (Int) -> Unit, openPlaylist: (String) -> Unit, library: () -> Unit, search: () -> Unit,
 ) {
-    LaunchedEffect(Unit) { if (vm.newMusicResults.isEmpty()) vm.refreshDiscovery() }
+    LaunchedEffect(Unit) { if (!BuildConfig.STAGING && vm.newMusicResults.isEmpty()) vm.refreshDiscovery() }
     val suggestions = vm.discoveryResults.ifEmpty { vm.newMusicResults }
     val preview = suggestions.ifEmpty { tracks.filter { it.sourceUri != null } }.take(5)
     val liked = tracks.filter { it.id in favorites && it.sourceUri != null }
@@ -192,9 +307,13 @@ fun EchoApp(vm: EchoViewModel) {
             }
         } else item(key = "discovery-empty") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (vm.discoveryLoading) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Finding songs for you…") }
-                else Text("Discoveries couldn't load. Try again, or search for an artist.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(enabled = !vm.discoveryLoading, onClick = vm::refreshDiscovery) { Text("Refresh discoveries") }
+                if (BuildConfig.STAGING) {
+                    Text("Stage preview · add demo players with Admin, then open Stage Mix to try queue routing.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    if (vm.discoveryLoading) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Finding songs for you…") }
+                    else Text("Discoveries couldn't load. Try again, or search for an artist.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(enabled = !vm.discoveryLoading, onClick = vm::refreshDiscovery) { Text("Refresh discoveries") }
+                }
             }
         }
         item(key = "discover-mixes") { LazyRow(Modifier.testTag("home-mixes"), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -208,7 +327,7 @@ fun EchoApp(vm: EchoViewModel) {
             items(playlists.take(6), key = { "playlist:${it.id}" }) { playlist ->
                 Surface(onClick = { openPlaylist(playlist.id) }, shape = RoundedCornerShape(16.dp), tonalElevation = 2.dp) {
                     Column(Modifier.width(168.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = Violet, modifier = Modifier.size(32.dp))
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
                         Text(playlist.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text("Open playlist", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -257,7 +376,7 @@ fun EchoApp(vm: EchoViewModel) {
 
 @Composable private fun Hero(title: String, subtitle: String) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(Color(0xFF40315B), Color(0xFF20232E)))).padding(24.dp)) {
-        Text("ECHO MUSIC", color = Violet, style = MaterialTheme.typography.labelMedium, letterSpacing = 3.sp)
+        Text("ECHO MUSIC", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, letterSpacing = 3.sp)
         Spacer(Modifier.height(16.dp)); Text(title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp)); Text(subtitle, color = Color(0xFFCEC7D9))
     }
@@ -268,14 +387,14 @@ fun EchoApp(vm: EchoViewModel) {
     val requested = if (size >= 140) playerArtwork(uri) else uri
     var fallback by remember(requested) { mutableStateOf(false) }
     Box(Modifier.size(size.dp).clip(RoundedCornerShape((size / 6).dp)).background(Brush.linearGradient(listOf(Color(0xFF493962), Color(0xFF263B43)))), contentAlignment = Alignment.Center) {
-        Icon(Icons.Default.GraphicEq, null, tint = Violet, modifier = Modifier.size((size / 2).dp))
+        Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size((size / 2).dp))
         if (!uri.isNullOrBlank()) AsyncImage(if (fallback) uri else requested, "Album artwork", modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, onError = { fallback = true })
     }
 }
 @Composable private fun PlaylistCard(playlist: Playlist, click: () -> Unit) {
     Surface(onClick = click, shape = RoundedCornerShape(16.dp), tonalElevation = 2.dp) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = Violet, modifier = Modifier.size(36.dp)); Spacer(Modifier.width(16.dp))
+            Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp)); Spacer(Modifier.width(16.dp))
             Column { Text(playlist.name, fontWeight = FontWeight.SemiBold); Text(if (playlist.spotifyId == null) "Personal playlist" else "Imported from Spotify", style = MaterialTheme.typography.bodySmall) }
         }
     }
@@ -290,7 +409,10 @@ fun EchoApp(vm: EchoViewModel) {
         Column(Modifier.weight(1f)) {
             Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
             Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            Text(if (track.sourceUri == null) "Choose a recording in its playlist" else "${track.provider} · ${time(track.durationMs)}", color = if (track.sourceUri == null) MaterialTheme.colorScheme.error else Violet, style = MaterialTheme.typography.labelSmall)
+            val detail = if (BuildConfig.STAGING && track.provider == "stage") "Silent Stage demo · routes to the focused player"
+                else if (track.sourceUri == null) "Choose a recording in its playlist" else "${track.provider} · ${time(track.durationMs)}"
+            Text(detail, color = if (track.sourceUri == null && track.provider != "stage") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelSmall)
         }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Options for ${track.title}") }
@@ -318,13 +440,18 @@ fun EchoApp(vm: EchoViewModel) {
     } }, confirmButton = { TextButton(onClick = close) { Text("Done") } })
 }
 
-@Composable private fun SearchScreen(vm: EchoViewModel, tracks: List<Track>, playlists: List<Playlist>, favorites: Set<String>) {
+@Composable private fun SearchScreen(vm: EchoViewModel, tracks: List<Track>, playlists: List<Playlist>, favorites: Set<String>, initialQuery: String = "", onInitialQueryConsumed: () -> Unit = {}) {
     var query by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank()) { query = initialQuery; onInitialQueryConsumed() }
+    }
     var source by rememberSaveable { mutableIntStateOf(2) }
+    var youtubeMode by rememberSaveable { mutableIntStateOf(0) }
+    var importLink by remember { mutableStateOf<String?>(null) }
     val history by vm.settings.searchHistory.collectAsStateWithLifecycle(emptyList())
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { SectionTitle("Find your next favorite") }
-        item { OutlinedTextField(query, { query = it }, label = { Text("Songs, artists or albums") }, leadingIcon = { Icon(Icons.Default.Search, null) }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
+        item { OutlinedTextField(query, { query = it }, label = { Text("Songs, artists, albums or playlist titles") }, leadingIcon = { Icon(Icons.Default.Search, null) }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
         item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Library", "Licensed audio", "YouTube").forEachIndexed { index, label -> FilterChip(source == index, { source = index }, label = { Text(label) }, modifier = Modifier.testTag("search-source-$index")) } } }
         if (vm.isSearching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (source == 0) {
@@ -339,15 +466,31 @@ fun EchoApp(vm: EchoViewModel) {
             items(vm.onlineResults, key = { it.id }) { TrackRow(it, vm, playlists, favorites) { vm.playSelected(it) } }
         } else {
             item { Text("Find music on YouTube and play it in Echo. No API key needed. Some recordings may be unavailable.", style = MaterialTheme.typography.bodySmall) }
-            item { Button(enabled = query.isNotBlank(), onClick = { vm.searchYouTube(query) }) { Text("Search YouTube") } }
+            item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(youtubeMode == 0, { youtubeMode = 0; if (query.isNotBlank()) vm.searchYouTube(query) }, label = { Text("Songs") })
+                FilterChip(youtubeMode == 1, { youtubeMode = 1; if (query.isNotBlank()) vm.searchYouTubePlaylists(query) }, label = { Text("Playlists") })
+            } }
+            item { Button(enabled = query.isNotBlank(), onClick = { if (youtubeMode == 0) vm.searchYouTube(query) else vm.searchYouTubePlaylists(query) }) {
+                Text(if (youtubeMode == 0) "Search YouTube songs" else "Search YouTube playlists")
+            } }
             if (vm.searchedQuery.isNotBlank()) item { Text("Results for “${vm.searchedQuery}”", style = MaterialTheme.typography.bodySmall) }
-            items(vm.youtubeResults, key = { it.id }) { TrackRow(it, vm, playlists, favorites) { vm.playSelected(it) } }
+            if (youtubeMode == 0) items(vm.youtubeResults, key = { it.id }) { TrackRow(it, vm, playlists, favorites) { vm.playSelected(it) } }
+            else {
+                if (vm.youtubePlaylistResults.isEmpty() && vm.searchedQuery.isNotBlank() && !vm.isSearching)
+                    item { EmptyState("No playlists found", "Try a different title or search for a song.") }
+                items(vm.youtubePlaylistResults, key = { it.id }) { result ->
+                    ListItem(headlineContent = { Text(result.title) }, supportingContent = {
+                        Text(listOf(result.uploader, result.total?.let { "$it songs" }).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "))
+                    }, trailingContent = { Text("Preview") }, modifier = Modifier.clickable { importLink = result.url })
+                }
+            }
         }
     }
+    importLink?.let { link -> PublicPlaylistDialog(vm, initialLink = link, close = { importLink = null }, imported = { importLink = null }) }
 }
 
 @Composable private fun DiscoveryScreen(vm: EchoViewModel, playlists: List<Playlist>, favorites: Set<String>, initialTab: Int = 0) {
-    LaunchedEffect(Unit) { if (vm.newMusicResults.isEmpty()) vm.refreshDiscovery() }
+    LaunchedEffect(Unit) { if (!BuildConfig.STAGING && vm.newMusicResults.isEmpty()) vm.refreshDiscovery() }
     var tab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     val songs = if (tab == 0) vm.discoveryResults else vm.newMusicResults
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -370,14 +513,15 @@ fun EchoApp(vm: EchoViewModel) {
     var create by remember { mutableStateOf(false) }
     var group by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
     var linkImport by remember { mutableStateOf(false) }
+    var fileImport by remember { mutableStateOf<android.net.Uri?>(null) }
     val importPlaylist = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importSpotifyFile(uri)
+        if (uri != null) fileImport = uri
     }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { SectionTitle("Your collection") }
-        item { Button(enabled = !vm.busy, onClick = { linkImport = true }) { Icon(Icons.Default.Link, null); Spacer(Modifier.width(8.dp)); Text("Import Spotify link") } }
-        item { OutlinedButton(enabled = !vm.busy, onClick = { importPlaylist.launch(arrayOf("text/csv", "application/json", "text/plain", "application/vnd.ms-excel", "text/comma-separated-values")) }) { Text("Import Spotify playlist file") } }
-        item { Text("Paste a public Spotify playlist link, or choose an Exportify CSV / Spotify playlist JSON. Preview the available song count first. Choose recordings in the imported playlist to play them.", style = MaterialTheme.typography.bodySmall) }
+        item { Button(enabled = !vm.busy, onClick = { linkImport = true }) { Icon(Icons.Default.Link, null); Spacer(Modifier.width(8.dp)); Text("Import public playlist link") } }
+        item { OutlinedButton(enabled = !vm.busy, onClick = { importPlaylist.launch(arrayOf("application/zip", "application/x-zip-compressed", "text/csv", "application/json", "text/plain", "application/vnd.ms-excel", "text/comma-separated-values")) }) { Text("Import Spotify data file") } }
+        item { Text("Paste a public YouTube or Spotify playlist link, or choose an Exportify CSV / Spotify playlist or Your Library JSON. YouTube songs can play when available; Spotify imports need recording selection.", style = MaterialTheme.typography.bodySmall) }
         item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FilledTonalButton(onClick = { create = true }) { Text("New playlist") }; OutlinedButton(onClick = addFile) { Text("Add file") }; IconButton(onClick = scan) { Icon(Icons.Default.Sync, "Scan device") } } }
         item { ScrollableTabRow(tab, edgePadding = 0.dp) { listOf("Tracks", "Liked", "Playlists", "Albums", "Artists").forEachIndexed { i, title -> Tab(tab == i, { tab = i }, text = { Text(title) }) } } }
         when (tab) {
@@ -394,61 +538,142 @@ fun EchoApp(vm: EchoViewModel) {
         }
     }
     if (create) NameDialog("New playlist", "", { create = false }) { name -> create = false; vm.runAction { openPlaylist(vm.library.createPlaylist(name)) } }
-    if (linkImport) SpotifyLinkDialog(vm, { linkImport = false }) { linkImport = false; tab = 2 }
+    if (linkImport) PublicPlaylistDialog(vm, initialLink = "", close = { linkImport = false }) { linkImport = false; tab = 2 }
+    fileImport?.let { uri -> PublicPlaylistDialog(vm, initialLink = "", initialFile = uri, close = { fileImport = null }) { fileImport = null; tab = 2 } }
     group?.let { (title, songs) -> AlertDialog(onDismissRequest = { group = null }, title = { Text(title) }, text = { LazyColumn { items(songs) { TrackRow(it, vm, playlists, favorites) { vm.play(songs, songs.indexOf(it)); group = null } } } }, confirmButton = { TextButton(onClick = { group = null }) { Text("Close") } }) }
 }
 
-@Composable private fun SpotifyLinkDialog(vm: EchoViewModel, close: () -> Unit, imported: () -> Unit) {
-    var link by rememberSaveable { mutableStateOf("") }
-    var preview by remember { mutableStateOf<dev.echo.data.spotify.SpotifyLinkPreview?>(null) }
+private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spotify.FilePlaylist>, val total: Long?, val spotify: Boolean, val hasMore: Boolean, val skipped: Int = 0, val archive: ByteArray? = null, val historyCount: Int = 0, val savedArtistCount: Int = 0, val savedAlbumCount: Int = 0) {
+    val tracks by lazy(LazyThreadSafetyMode.NONE) { playlists.flatMap { it.tracks } }
+    val complete get() = !hasMore && total != null && total == tracks.size.toLong()
+}
+
+@Composable private fun PublicPlaylistDialog(vm: EchoViewModel, initialLink: String, initialFile: android.net.Uri? = null, close: () -> Unit, imported: () -> Unit) {
+    val context = LocalContext.current
+    var link by rememberSaveable(initialLink) { mutableStateOf(initialLink) }
+    var preview by remember { mutableStateOf<PublicPlaylistPreview?>(null) }
+    var autoUpdate by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var autoMatch by rememberSaveable { mutableStateOf(true) }
+    var matching by remember { mutableStateOf(false) }
+    var matchProgress by remember { mutableStateOf(0 to 0) }
+    var matchingSummary by remember { mutableStateOf<String?>(null) }
+    val firstPageFlow = remember { kotlinx.coroutines.flow.MutableStateFlow<PublicPlaylistPreview?>(null) }
+    val firstPage by firstPageFlow.collectAsStateWithLifecycle()
+    val offlineSettings by vm.offlineSettings.collectAsStateWithLifecycle()
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    AlertDialog(onDismissRequest = close, title = { Text("Import Spotify link") }, text = {
+
+    fun loadPreview() {
+        preview = null; firstPageFlow.value = null; matchingSummary = null; error = null; loading = true; autoUpdate = false
+        job = scope.launch {
+            try {
+                if (initialFile == null && offlineSettings.offlineOnly) error("Turn off Offline mode to load this playlist.")
+                val draft = if (initialFile != null) {
+                    val (file, archive) = vm.previewSpotifyFile(initialFile)
+                    PublicPlaylistPreview(file.playlists, file.playlists.sumOf { it.tracks.size.toLong() }, true, false, file.skipped, archive, file.history.size, file.savedArtists.size, file.savedAlbums.size)
+                } else {
+                    val spotify = runCatching { java.net.URI(link.trim()).host.equals("open.spotify.com", true) }.getOrDefault(false)
+                    if (spotify) {
+                        val exposed = vm.spotifyLinks.preview(link)
+                        PublicPlaylistPreview(listOf(dev.echo.data.spotify.FilePlaylist(exposed.name, exposed.tracks)), exposed.total?.toLong(), true, false)
+                    } else {
+                        val exposed = vm.previewYouTubePlaylist(link) { first ->
+                            firstPageFlow.value = PublicPlaylistPreview(listOf(dev.echo.data.spotify.FilePlaylist(first.name, first.tracks)), first.total, false, true)
+                        }
+                        PublicPlaylistPreview(listOf(dev.echo.data.spotify.FilePlaylist(exposed.name, exposed.tracks)), exposed.total, false, exposed.hasMore)
+                    }
+                }
+                preview = draft
+                if (draft.spotify && draft.archive == null && !offlineSettings.offlineOnly && draft.tracks.any { it.sourceUri == null }) {
+                    matching = true
+                    val matches = vm.matchImportedTracks(draft.tracks) { done, total -> matchProgress = done to total }
+                    preview = draft.copy(playlists = draft.playlists.map { playlist ->
+                        playlist.copy(tracks = playlist.tracks.map { matches[it.id] ?: it })
+                    })
+                    val unique = draft.tracks.filter { it.sourceUri == null }.distinctBy { it.id }.size
+                    matchingSummary = "${matches.size} matched automatically; ${unique - matches.size} need manual matching." +
+                        if (unique > 25) " Only the first 25 songs were searched." else ""
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { firstPageFlow.value = null; error = failure.message ?: "Playlist preview failed. Try a file export." }
+            finally { firstPageFlow.value = null; matching = false; loading = false }
+        }
+    }
+    LaunchedEffect(initialLink, initialFile) {
+        if (initialFile != null) loadPreview()
+        else if (initialLink.isNotBlank()) {
+            if (offlineSettings.offlineOnly) error = "Turn off Offline mode to load this playlist."
+            else loadPreview()
+        }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text(if (initialFile == null) "Import public playlist link" else "Preview playlist file") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(link, { link = it; preview = null; error = null }, enabled = !loading, label = { Text("Playlist share link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (initialFile == null) OutlinedTextField(link, { link = it; preview = null; firstPageFlow.value = null; error = null; autoUpdate = false }, enabled = !loading, label = { Text("YouTube or Spotify playlist link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (matching) Text("Matching ${matchProgress.first} / ${matchProgress.second}")
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            preview?.let { result ->
-                Text(result.name, style = MaterialTheme.typography.titleMedium)
+            (preview ?: firstPage)?.let { result ->
+                Text(result.playlists.firstOrNull()?.name?.takeIf { result.playlists.size == 1 } ?: "${result.playlists.size} playlists", style = MaterialTheme.typography.titleMedium)
                 Text(when {
-                    result.complete -> "${result.tracks.size} of ${result.total} listed tracks available."
-                    result.total != null -> "Only ${result.tracks.size} of ${result.total} tracks are exposed. This imports only those ${result.tracks.size}."
-                    else -> "${result.tracks.size} tracks available. The full playlist count couldn't be verified; songs may be missing."
+                    preview == null && firstPage != null -> "${result.tracks.size} songs loaded; more songs are loading."
+                    result.hasMore -> "At least ${result.tracks.size} songs found; more entries remain. Only these songs will be imported."
+                    result.complete -> "${result.tracks.size} of ${result.total} songs available."
+                    result.total != null -> "Only ${result.tracks.size} of ${result.total} songs are available. This imports only those ${result.tracks.size}."
+                    else -> "${result.tracks.size} songs available. The full playlist count couldn't be verified; entries may be missing."
                 })
-                Text("Check this count against Spotify; public pages can omit songs. This snapshot won't sync Spotify changes.", style = MaterialTheme.typography.bodySmall)
-                Row(Modifier.toggleable(value = autoMatch, enabled = !loading, role = Role.Checkbox, onValueChange = { autoMatch = it }), verticalAlignment = Alignment.CenterVertically) { Checkbox(autoMatch, null, enabled = !loading); Text("Auto-match clear recordings", style = MaterialTheme.typography.bodySmall) }
-                LazyColumn(Modifier.heightIn(max = 140.dp)) { itemsIndexed(result.tracks.take(4)) { _, track -> Text("${track.title} · ${track.artist}", modifier = Modifier.padding(vertical = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis) } }
+                Text(if (result.spotify) "Spotify imports contain metadata only and won't sync later changes." else "YouTube playlist entries are saved as playable recording links when available.", style = MaterialTheme.typography.bodySmall)
+                if (result.archive != null) {
+                    Text("This ZIP contains ${result.historyCount} listening-history plays, ${result.savedArtistCount} saved artists, and ${result.savedAlbumCount} saved albums. The full archive is encrypted on this device, separate from Echo history, sync, and backups.", style = MaterialTheme.typography.bodySmall)
+                    Text("Browsing is available from Listening history. Imported playlists remain separate from these archive records.", style = MaterialTheme.typography.bodySmall)
+                }
+                if (result.skipped > 0) Text("${result.skipped} unusable or non-song entries skipped.", style = MaterialTheme.typography.bodySmall)
+                if (preview != null && initialFile == null && !result.spotify && result.complete &&
+                    android.net.Uri.parse(link).getQueryParameter("list")?.startsWith("RD") == false) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = autoUpdate, onCheckedChange = { autoUpdate = it })
+                        Text("Automatically update while Echo is running")
+                    }
+                }
+                matchingSummary?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                LazyColumn(Modifier.heightIn(max = 220.dp)) { itemsIndexed(result.tracks) { index, track -> Text("${index + 1}. ${track.title} · ${track.artist}", modifier = Modifier.padding(vertical = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis) } }
             }
         }
     }, confirmButton = {
-        TextButton(enabled = !loading && link.isNotBlank(), onClick = {
+        TextButton(enabled = !loading && (preview != null || (initialFile == null && link.isNotBlank() && !offlineSettings.offlineOnly)), onClick = {
             keyboard?.hide(); focus.clearFocus()
-            loading = true; error = null
-            scope.launch {
-                try {
-                    val result = preview
-                    if (result == null) preview = vm.spotifyLinks.preview(link)
-                    else {
-                        val id = UUID.randomUUID().toString()
-                        vm.library.importPlaylist(id, result.name, result.tracks)
-                        if (autoMatch) vm.matchPlaylistAutomatically(id)
+            val result = preview
+            if (result == null) loadPreview() else {
+                loading = true
+                scope.launch {
+                    var archiveSaved = false
+                    try {
+                        result.archive?.let { dev.echo.data.spotify.SpotifyArchiveStore(context).save(it); archiveSaved = true }
+                        if (autoUpdate && !result.spotify && result.complete && initialFile == null) {
+                            val playlist = result.playlists.single()
+                            vm.library.importLinkedYouTubePlaylist(link.trim(), playlist.name, playlist.tracks)
+                            vm.reloadLinkedPlaylists()
+                        } else if (result.playlists.isNotEmpty()) vm.importSpotifyFile(dev.echo.data.spotify.PlaylistFile(result.playlists, result.skipped))
                         imported()
                     }
-                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (failure: Exception) { error = failure.message ?: "Playlist import failed. Try a file export." }
-                finally { loading = false }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (failure: Exception) { error = (if (archiveSaved) "ZIP saved locally; song import failed. " else "") + (failure.message ?: "Playlist import failed. Try a file export.") }
+                    finally { loading = false }
+                }
             }
-        }) { Text(preview?.let { "Import ${it.tracks.size} tracks" } ?: "Preview playlist") }
-    }, dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
+        }) { Text(preview?.let { if (it.archive != null) "Save ZIP and import" else if (it.playlists.size == 1) "Import ${it.tracks.size} songs" else "Import ${it.playlists.size} playlists" } ?: "Preview playlist") }
+    }, dismissButton = { Row {
+        if (matching) TextButton(onClick = { job?.cancel() }) { Text("Skip matching") }
+        TextButton(onClick = { job?.cancel(); close() }) { Text(if (loading) "Cancel" else "Close") }
+    } })
 }
 
-@Composable private fun PlaylistScreen(vm: EchoViewModel, id: String, playlist: Playlist?, all: List<Track>, playlists: List<Playlist>, favorites: Set<String>) {
+@Composable private fun PlaylistScreen(vm: EchoViewModel, id: String, playlist: Playlist?, all: List<Track>, playlists: List<Playlist>, favorites: Set<String>, onDeleted: () -> Unit) {
     LaunchedEffect(id, all) { vm.loadPlaylist(id) }
     var rename by remember { mutableStateOf(false) }
+    var delete by remember { mutableStateOf(false) }
     var match by remember { mutableStateOf<Track?>(null) }
     var onlineMatch by remember { mutableStateOf<Pair<Int, Track>?>(null) }
     var add by remember { mutableStateOf(false) }
@@ -456,9 +681,22 @@ fun EchoApp(vm: EchoViewModel) {
     var queueMenu by remember { mutableStateOf(false) }
     val offlineSettings by vm.offlineSettings.collectAsStateWithLifecycle()
     val downloads by vm.offlineSongs.collectAsStateWithLifecycle()
-    val firstPlayable = firstPlayableIndex(songs, offlineSettings.offlineOnly, downloads.filter { it.status == "saved" }.map { it.trackId }.toSet())
+    val firstPlayable = if (BuildConfig.STAGING && vm.selectedConnectedPlaybackTargetId.value != null) songs.indices.firstOrNull() ?: -1
+        else firstPlayableIndex(songs, offlineSettings.offlineOnly, downloads.filter { it.status == "saved" }.map { it.trackId }.toSet())
     LazyColumn(Modifier.testTag("playlist-feed"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Hero(playlist?.name ?: "Playlist", "${songs.size} tracks · made for your moments") }
+        vm.linkedPlaylists.find { it.id == id }?.let { source -> item {
+            Text("Auto-update on · Last updated ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(source.updatedAt))}", style = MaterialTheme.typography.bodySmall)
+            vm.linkedPlaylistErrors[id]?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Row {
+                TextButton(enabled = !offlineSettings.offlineOnly, onClick = { vm.refreshLinkedPlaylist(id) }) { Text("Refresh now") }
+                TextButton(onClick = { vm.unlinkPlaylist(id) }) { Text("Turn off auto-update") }
+            }
+            TextButton(enabled = songs.isNotEmpty(), onClick = { vm.runAction("Editable copy created") {
+                vm.library.importPlaylist(UUID.randomUUID().toString(), "Copy of ${(playlist?.name ?: "Playlist").take(190)}", songs)
+            } }) { Text("Make editable copy") }
+            Text("If you edit this playlist, Echo will keep your edits and stop replacing its songs.", style = MaterialTheme.typography.bodySmall)
+        } }
         item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { vm.play(songs, firstPlayable) }, enabled = firstPlayable >= 0) { Icon(Icons.Default.PlayArrow, null); Text("Play") }
             FilledTonalButton(onClick = { vm.play(songs, firstPlayable, shuffle = true) }, enabled = firstPlayable >= 0) { Icon(Icons.Default.Shuffle, "Shuffle playlist") }
@@ -467,6 +705,9 @@ fun EchoApp(vm: EchoViewModel) {
             playlist?.spotifyId?.let { spotifyId -> IconButton(onClick = { vm.mutatePlaylist(id) { vm.spotify.importPlaylist(spotifyId) } }) { Icon(Icons.Default.Refresh, "Refresh from Spotify; replaces playlist contents") } }
         } }
         item { OutlinedButton(enabled = firstPlayable >= 0 && !vm.busy && !offlineSettings.offlineOnly, onClick = { vm.smartShuffle(songs) }) { Text("Smart shuffle · Echo") } }
+        item { TextButton(enabled = playlist != null && !vm.busy, onClick = { delete = true }) {
+            Icon(Icons.Default.Delete, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Delete playlist")
+        } }
         item {
             OutlinedButton(enabled = firstPlayable >= 0 && !vm.busy, onClick = { queueMenu = true }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, null); Spacer(Modifier.width(8.dp)); Text("Add playlist to queue") }
         }
@@ -501,6 +742,13 @@ fun EchoApp(vm: EchoViewModel) {
         }
     }, confirmButton = { TextButton(onClick = { queueMenu = false }) { Text("Cancel") } })
     if (rename) NameDialog("Rename playlist", playlist?.name.orEmpty(), { rename = false }) { name -> rename = false; vm.runAction { vm.library.renamePlaylist(id, name) } }
+    if (delete && playlist != null) AlertDialog(onDismissRequest = { delete = false },
+        title = { Text("Delete ${playlist.name}?") },
+        text = { Text("This removes the playlist from Echo. Songs, favorites, downloads and the current queue stay. If you sync your library, the deletion can also be shared with your other devices.") },
+        confirmButton = { TextButton(enabled = !vm.busy, onClick = {
+            vm.runAction("Playlist deleted") { vm.library.deletePlaylist(id); vm.reloadLinkedPlaylists(); delete = false; onDeleted() }
+        }) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = { delete = false }) { Text("Cancel") } })
     onlineMatch?.let { (position, imported) ->
         AlertDialog(onDismissRequest = { onlineMatch = null }, title = { Text("Choose a recording") }, text = {
             Column {
@@ -522,49 +770,22 @@ fun EchoApp(vm: EchoViewModel) {
     }) } } }, confirmButton = { TextButton(onClick = { match = null }) { Text("Cancel") } }) }
 }
 
-@Composable internal fun MiniPlayer(vm: EchoViewModel, tracks: List<Track>, open: () -> Unit) {
-    val state by vm.connectedPlaybackState.collectAsStateWithLifecycle()
-    val connectedV2 by vm.connectedPlaybackV2State.collectAsStateWithLifecycle()
-    val group = connectedV2.group
-    val selectedId by vm.selectedConnectedPlaybackTargetId.collectAsStateWithLifecycle()
-    val cachedRemote by vm.selectedConnectedPlaybackDevice.collectAsStateWithLifecycle()
-    val remote = if (selectedId == null) null else state.devices.firstOrNull { it.id == selectedId } ?: cachedRemote
-    val remoteSelected = selectedId != null
-    val canControl = remote != null && remote.player.title != null && vm.canControlConnectedDevice(remote)
-    val liveRemote = remote?.let { candidate -> state.devices.firstOrNull { it.id == candidate.id && it.sessionId == candidate.sessionId && it.controlEnabled } }
-    val title = if (remoteSelected) remote?.player?.title ?: if (liveRemote != null) "Ready for playback" else "Reconnecting to player" else vm.current?.mediaMetadata?.title?.toString().orEmpty()
-    val artist = if (remoteSelected) remote?.player?.artist.orEmpty() else vm.current?.mediaMetadata?.artist?.toString().orEmpty()
-    val artwork = if (remoteSelected) connectedArtworkUri(remote?.player?.trackId, tracks) else vm.current?.mediaMetadata?.artworkUri?.toString()
-    val playing = if (remoteSelected) remote?.player?.isPlaying == true else group?.timeline?.playing ?: vm.playing
-    val position = if (remoteSelected) remote?.player?.positionMs ?: 0L else vm.position
-    val duration = if (remoteSelected) remote?.player?.durationMs ?: 0L else vm.duration
-    Surface(Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("mini-player").clickable(onClick = open), shape = RoundedCornerShape(12.dp), color = Color(0xFF302B3D)) {
-        Column {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Artwork(artwork, 42); Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(artist, style = MaterialTheme.typography.bodySmall, maxLines = 1) }
-                IconButton(enabled = if (remoteSelected) canControl else vm.current != null, onClick = {
-                    if (remoteSelected) remote?.let { vm.sendConnectedPlaybackCommand(it, if (playing) dev.echo.data.firebase.ConnectedPlaybackAction.PAUSE else dev.echo.data.firebase.ConnectedPlaybackAction.PLAY) }
-                    else vm.toggle()
-                }) { if (!remoteSelected && vm.buffering) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) else Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    if (remoteSelected) "${if (playing) "Pause" else "Play"} on ${remote?.label ?: "selected player"}" else if (playing) "Pause" else "Play") }
-                IconButton(enabled = if (remoteSelected) canControl else group != null || vm.controller?.hasNextMediaItem() == true, onClick = {
-                    if (remoteSelected) remote?.let { vm.sendConnectedPlaybackCommand(it, dev.echo.data.firebase.ConnectedPlaybackAction.NEXT) }
-                    else if (group != null) vm.controlTogether(dev.echo.data.firebase.GroupActionV2.NEXT)
-                    else vm.controller?.seekToNextMediaItem()
-                }) { Icon(Icons.Default.SkipNext, if (remoteSelected) "Next on ${remote?.label ?: "selected player"}" else "Next") }
-            }
-            LinearProgressIndicator(progress = { if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth().height(2.dp))
-            ConnectedPlayerControls(vm, compact = true)
-        }
-    }
-}
-
-@Composable private fun SettingsScreen(vm: EchoViewModel, openHistory: () -> Unit, openDownloads: () -> Unit, openLicenses: () -> Unit, openProfile: () -> Unit) {
+@Composable private fun SettingsScreen(vm: EchoViewModel, openHistory: () -> Unit, openDownloads: () -> Unit, openLicenses: () -> Unit, openProfile: () -> Unit, openSpotifyData: () -> Unit, openStageStandby: () -> Unit, standbySettings: StageStandbySettings, setStandbySettings: (StageStandbySettings) -> Unit) {
     val updateStatus by vm.updater.status.collectAsStateWithLifecycle()
     val connected by vm.spotify.connected.collectAsStateWithLifecycle()
     var sourcePriority by remember { mutableStateOf(vm.sources.priority) }
+    val appearance by vm.settings.appearance.collectAsStateWithLifecycle("artwork")
+    val accentName by vm.settings.guiAccent.collectAsStateWithLifecycle("violet")
+    val brightness by vm.settings.brightness.collectAsStateWithLifecycle("dark")
+    val keepBackground by vm.settings.keepBackground.collectAsStateWithLifecycle(true)
+    val savedAccent by vm.settings.guiAccent.collectAsStateWithLifecycle("violet")
+    var customAccent by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(savedAccent) { if (savedAccent.startsWith("#")) customAccent = savedAccent }
     val context = LocalContext.current
+    var spotifyHelp by remember { mutableStateOf(false) }
+    var deleteSpotifyArchives by remember { mutableStateOf(false) }
+    var spotifyFile by remember { mutableStateOf<Uri?>(null) }
+    val spotifyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> spotifyFile = uri }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.runAction("Library exported; keep the backup private") {
             val json = vm.library.exportBackup()
@@ -587,7 +808,63 @@ fun EchoApp(vm: EchoViewModel) {
     }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { SectionTitle("Make Echo yours") }
+        item { Text("Appearance", style = MaterialTheme.typography.titleMedium) }
+        item { Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Album, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text("Your Echo", style = MaterialTheme.typography.titleMedium)
+                    Text("A live preview of your colors", style = MaterialTheme.typography.bodySmall)
+                }
+                Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+            }
+        } }
+        item { Text("Artwork theme follows the focused player's cover. Fixed GUI uses your chosen accent.", style = MaterialTheme.typography.bodySmall) }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("artwork" to "Artwork", "gui" to "Fixed GUI").forEach { (value, label) ->
+                FilterChip(appearance == value, onClick = { vm.runAction { vm.settings.setAppearance(value) } }, label = { Text(label) }, modifier = Modifier.testTag("appearance-$value"))
+            }
+        } }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("dark" to "Dark", "light" to "Light").forEach { (value, label) ->
+                FilterChip(brightness == value, onClick = { vm.runAction { vm.settings.setBrightness(value) } }, label = { Text(label) }, modifier = Modifier.testTag("brightness-$value"))
+            }
+        } }
+        if (appearance == "gui") item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("violet" to "Violet", "teal" to "Teal", "rose" to "Rose", "amber" to "Amber").forEach { (value, label) ->
+                FilterChip(accentName == value, onClick = { vm.runAction { vm.settings.setGuiAccent(value) } }, label = { Text(label) }, modifier = Modifier.testTag("accent-$value"))
+            }
+        } }
+        if (appearance == "gui") item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(customAccent, { customAccent = it.take(7) }, label = { Text("Custom hex color") }, singleLine = true, modifier = Modifier.weight(1f).testTag("custom-accent"))
+            Button(enabled = customAccent.matches(Regex("#[0-9a-fA-F]{6}")), onClick = { vm.runAction { vm.settings.setGuiAccent(customAccent) } }) { Text("Save") }
+        } }
+        item { OutlinedButton(enabled = vm.current != null && vm.controller?.isCommandAvailable(Player.COMMAND_STOP) == true,
+            onClick = { vm.controller?.stop(); vm.message = "Playback stopped. The foreground playback session stays available for background and connected controls." }, modifier = Modifier.testTag("stop-playback")) { Text("Stop playback") } }
+        item { Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Keep Echo available after closing the app")
+                Text("When off, Echo stops after playback pauses or ends and the app is closed. Locking the screen does not stop playback.", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = keepBackground, onCheckedChange = { value -> vm.runAction { vm.settings.setKeepBackground(value) } })
+        } }
         item { OutlinedButton(onClick = openProfile) { Text("Profile & Google account") } }
+        run {
+            item { OutlinedButton(onClick = openStageStandby, modifier = Modifier.testTag("stage-standby-open")) { Text("Open Standby screen") } }
+            item { Text("Standby uses Cinema in landscape and Ambient in portrait.", style = MaterialTheme.typography.bodySmall) }
+            item { Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { Text("Start Standby when idle"); Text("Only while Echo is open and in the foreground.", style = MaterialTheme.typography.bodySmall) }
+                Switch(standbySettings.automaticEnabled, { setStandbySettings(standbySettings.copy(automaticEnabled = it)) }, modifier = Modifier.testTag("standby-auto"))
+            } }
+            item { Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Only while charging", modifier = Modifier.weight(1f))
+                Switch(standbySettings.chargingOnly, { setStandbySettings(standbySettings.copy(chargingOnly = it)) }, modifier = Modifier.testTag("standby-charging"))
+            } }
+            item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1, 5, 15).forEach { minutes -> FilterChip(standbySettings.idleTimeoutMs == minutes * 60_000L,
+                    { setStandbySettings(standbySettings.copy(idleTimeoutMs = minutes * 60_000L)) }, label = { Text("$minutes min") }) }
+            } }
+        }
         item { OutlinedButton(onClick = openHistory) { Text("Listening history") } }
         item { Text("Echo Music ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium) }
         item { OutlinedButton(onClick = openLicenses) { Text("Licenses & source") } }
@@ -597,8 +874,8 @@ fun EchoApp(vm: EchoViewModel) {
             Text("Update download: ${downloading.percent}%")
             TextButton(onClick = vm::cancelUpdate) { Text("Cancel update download") }
         }
-        item { Text("Spotify playlist files", style = MaterialTheme.typography.titleMedium) }
-        item { Text("Import from Library using a public Spotify share link, CSV or Spotify playlist JSON. Links preview the available track count first. Clear recordings can match automatically; ambiguous songs need a choice. Imports don't include Spotify audio or automatic sync.", style = MaterialTheme.typography.bodySmall) }
+        item { Text("Playlist imports", style = MaterialTheme.typography.titleMedium) }
+        item { Text("Import from Library using a public YouTube or Spotify playlist link, or Spotify CSV/JSON. Link imports preview available counts first. Spotify entries have no audio and may need a recording choice; links never sync automatically.", style = MaterialTheme.typography.bodySmall) }
         if (connected) item { OutlinedButton(onClick = { vm.runAction("Disconnected") { vm.spotify.disconnect() } }) { Text("Disconnect previous Spotify session") } }
         item { HorizontalDivider(); SectionTitle("Playback & storage") }
         item { OfflineSettingsSection(vm) }
@@ -613,10 +890,30 @@ fun EchoApp(vm: EchoViewModel) {
             OutlinedButton(onClick = { importBackup.launch(arrayOf("application/json")) }) { Text("Import backup") }
         } }
         item { Text("Backups contain library metadata, playlists, likes and local matches. Import merges tracks and replaces playlists with matching IDs. Audio files and API credentials are excluded.", style = MaterialTheme.typography.bodySmall) }
-        item { Text("Original source quality · normal speed\nDownloads and listening history stay on this device.\nPlaylists can sync privately with your Google account.\nDark theme · Android Auto browsing through Media3.") }
+        item { Text(if (BuildConfig.STAGING) "Echo Stage uses an isolated demo library and simulated players.\nAndroid Auto browsing through Media3." else "Original source quality · normal speed\nDownloads and listening history stay on this device.\nPlaylists can sync privately with your Google account.\nAndroid Auto browsing through Media3.") }
         item { OutlinedButton(onClick = { vm.runAction("Artwork cache cleared") { coil.Coil.imageLoader(context).memoryCache?.clear(); coil.Coil.imageLoader(context).diskCache?.clear() } }) { Text("Clear artwork cache") } }
-        item { Text("Android Auto requires testing on a phone and Desktop Head Unit. See playback/VALIDATION.md in the project.", style = MaterialTheme.typography.bodySmall) }
+        item { Text("Android Auto needs a compatible host and Desktop Head Unit for validation. See docs/ARCHITECTURE.md in the project.", style = MaterialTheme.typography.bodySmall) }
+        item { HorizontalDivider(); Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Spotify data", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            IconButton(onClick = { spotifyHelp = true }) { Icon(Icons.Default.HelpOutline, contentDescription = "How to get Spotify data") }
+        } }
+        item { Text("Import liked songs or playlists from Spotify's account-data export.", style = MaterialTheme.typography.bodySmall) }
+        item { OutlinedButton(onClick = openSpotifyData) { Text("Browse saved Spotify exports") } }
+        item { OutlinedButton(onClick = { spotifyPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/json", "text/plain", "text/csv", "application/vnd.ms-excel")) }) { Text("Import Spotify data") } }
+        item { TextButton(onClick = { deleteSpotifyArchives = true }) { Text("Delete saved Spotify ZIPs") } }
     }
+    spotifyFile?.let { uri -> PublicPlaylistDialog(vm, initialLink = "", initialFile = uri,
+        close = { spotifyFile = null }, imported = { spotifyFile = null }) }
+    if (spotifyHelp) AlertDialog(onDismissRequest = { spotifyHelp = false }, title = { Text("Get your Spotify data") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("1. Open Spotify Account Privacy and request Account data. Spotify will notify you when it is ready.")
+            Text("2. Download the ZIP and select it in Echo. You can also select YourLibrary.json or a playlist JSON separately.")
+            TextButton(onClick = { openLink(context, "https://www.spotify.com/account/privacy/") }) { Text("Open Spotify Account Privacy") }
+        } }, confirmButton = { TextButton(onClick = { spotifyHelp = false }) { Text("Done") } })
+    if (deleteSpotifyArchives) AlertDialog(onDismissRequest = { deleteSpotifyArchives = false }, title = { Text("Delete saved Spotify ZIPs?") },
+        text = { Text("This deletes the encrypted ZIP copies kept by Echo on this device. Your original Spotify downloads and imported playlists are not deleted.") },
+        confirmButton = { TextButton(onClick = { deleteSpotifyArchives = false; vm.runAction("Saved Spotify ZIPs deleted") { dev.echo.data.spotify.SpotifyArchiveStore(context).deleteAll() } }) { Text("Delete ZIPs") } },
+        dismissButton = { TextButton(onClick = { deleteSpotifyArchives = false }) { Text("Cancel") } })
 }
 
 @Composable private fun NameDialog(title: String, initial: String, dismiss: () -> Unit, save: (String) -> Unit) {
