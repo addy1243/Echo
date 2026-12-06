@@ -95,6 +95,12 @@ fun EchoApp(vm: EchoViewModel, showTutorial: Boolean = true) {
     LaunchedEffect(vm.requestedDownloads, entry) {
         if (vm.requestedDownloads && entry != null) { nav.navigate("downloads") { launchSingleTop = true }; vm.requestedDownloads = false }
     }
+    LaunchedEffect(vm.requestedStageInviteProfile, entry) {
+        if (BuildConfig.STAGING && vm.requestedStageInviteProfile && entry != null) {
+            nav.navigate("profile") { launchSingleTop = true }
+            vm.requestedStageInviteProfile = false
+        }
+    }
     val route = entry?.destination?.route ?: "home"
     val activeTab = when { route.startsWith("playlist/") -> "library"; route.startsWith("discover") -> "home"; else -> route }
     val tracks by vm.tracks.collectAsStateWithLifecycle()

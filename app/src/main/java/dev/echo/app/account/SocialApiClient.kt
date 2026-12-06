@@ -14,11 +14,12 @@ import java.util.concurrent.TimeUnit
 
 /** Social credentials are never sent until an owner-approved HTTPS origin is pinned here. */
 internal class SocialApiClient(
-    private val apiBaseUrlForTest: String = PINNED_BASE_URL,
-    private val inviteBaseUrlForTest: String = PINNED_INVITE_BASE_URL,
+    private val apiBaseUrlForTest: String = if (BuildConfig.STAGING) STAGE_BASE_URL else PINNED_BASE_URL,
+    private val inviteBaseUrlForTest: String = if (BuildConfig.STAGING) STAGE_INVITE_BASE_URL else PINNED_INVITE_BASE_URL,
     private val http: OkHttpClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build(),
     private val beforeRequest: () -> Unit = {},
+    private val stageReal: Boolean = false,
 ) {
     private val origin: String? = apiBaseUrlForTest.takeIf(String::isNotBlank)?.let(::validatedOrigin)
     private val inviteBase: String? = inviteBaseUrlForTest.takeIf(String::isNotBlank)?.let(::validatedInviteBase)
@@ -33,7 +34,9 @@ internal class SocialApiClient(
     }
 
     init {
-        if (apiBaseUrlForTest != PINNED_BASE_URL || inviteBaseUrlForTest != PINNED_INVITE_BASE_URL) {
+        if (BuildConfig.STAGING) {
+            check(apiBaseUrlForTest == (if (stageReal) STAGE_REAL_BASE_URL else STAGE_BASE_URL) && inviteBaseUrlForTest == STAGE_INVITE_BASE_URL)
+        } else if (apiBaseUrlForTest != PINNED_BASE_URL || inviteBaseUrlForTest != PINNED_INVITE_BASE_URL) {
             check(BuildConfig.DEBUG && apiBaseUrlForTest == "https://social.test.invalid" &&
                 inviteBaseUrlForTest in setOf("", "https://invite.test.invalid/invite")) { "Social test endpoints are unavailable in production" }
         }
@@ -90,9 +93,12 @@ internal class SocialApiClient(
         return call(token, "PUT", "/v1/me", body)
     }
 
-    private suspend fun call(token: String, method: String, path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun call(token: String, method: String, path: String, body: JSONObject? = null): JSONObject {
+        val result = withContext(Dispatchers.IO) {
         val host = origin ?: error("Social is unavailable: no approved service endpoint is configured")
-        require(token.length in 20..16_384 && token.none(Char::isISOControl)) { "Social sign-in is unavailable; reconnect your account" }
+        if (BuildConfig.STAGING && !stageReal) require(token == "stage-alice" || token == "stage-bob") { "Invalid Stage identity" }
+        else if (BuildConfig.STAGING) require(token.length in 20..16_384 && token.count { it == '.' } == 2 && token.none(Char::isISOControl)) { "Invalid Stage identity" }
+        else require(token.length in 20..16_384 && token.none(Char::isISOControl)) { "Social sign-in is unavailable; reconnect your account" }
         val url = "$host$path"
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
             .header("Accept", "application/json").apply {
@@ -117,11 +123,16 @@ internal class SocialApiClient(
                 throw SocialApiException(response.code, error?.optString("code").orEmpty(),
                     "${error?.optString("message")?.takeIf(String::isNotBlank) ?: "Social request failed"} (HTTP ${response.code})")
             }
+            beforeRequest()
             json
         } } finally { cancellation.dispose() }
+        }
+        beforeRequest()
+        return result
     }
 
     private fun validatedOrigin(value: String): String {
+        if (BuildConfig.STAGING && value == STAGE_BASE_URL) return value
         val uri = java.net.URI(value)
         require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) {
             "Social endpoint must be a pinned HTTPS origin"
@@ -145,6 +156,8 @@ internal class SocialApiClient(
         require(it.length in 1..256 && it.none(Char::isISOControl)) { "Social data changed; refresh and retry" }
     }
 
+    internal fun acceptsInviteLink(link: String): Boolean = runCatching { inviteToken(link) }.isSuccess
+
     private fun inviteToken(link: String): String {
         val uri = java.net.URI(link)
         val expected = java.net.URI(requireNotNull(inviteBase) { "Social invites are unavailable: no approved invite-link host is configured" })
@@ -159,6 +172,10 @@ internal class SocialApiClient(
 
     companion object {
         // shortcut: networking stays disabled until an owner-authorized production HTTPS origin is provisioned.
+        private const val STAGE_BASE_URL = "http://127.0.0.1:18799"
+        private const val STAGE_REAL_BASE_URL = "https://echo-social-stage-api-37b893f6ee144296.adarshpachat-personal.workers.dev"
+        internal fun realStage(beforeRequest: () -> Unit) = SocialApiClient(STAGE_REAL_BASE_URL, STAGE_INVITE_BASE_URL, beforeRequest = beforeRequest, stageReal = true)
+        private const val STAGE_INVITE_BASE_URL = "https://echo-social-stage-invite-72fd8f44e7d90e62.adarshpachat-personal.workers.dev/invite"
         private const val PINNED_BASE_URL = ""
         private const val PINNED_INVITE_BASE_URL = ""
         private const val MAX_RESPONSE = 256 * 1024L

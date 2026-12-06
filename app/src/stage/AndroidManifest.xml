@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/stage_network_security">
+        <activity android:name="dev.echo.app.account.StageGoogleAuthActivity" android:exported="false" />
+        <activity android:name="dev.echo.app.MainActivity">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="echo-social-stage-invite-72fd8f44e7d90e62.adarshpachat-personal.workers.dev" android:path="/invite" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

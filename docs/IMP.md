@@ -13,7 +13,18 @@ Updated 2026-11-09. This is the durable requirements page for all agents. Curren
 
 ## Planned social profiles and friendships
 
+- Phase 1 is incomplete: Stage Worker version 6 is live with a mandatory sealed base list and optional supplemental list not configured. One permitted account passed Stage-only Windows sign-in and exact account lookup; no real social account was enrolled. Real social transport, safe enrollment, cold invite prefill and cross-platform acceptance remain open. See [SOCIAL_0.3.md](SOCIAL_0.3.md).
+
+- The 2026-12-04 local Stage Worker candidate rejects the owner-excluded domains and their subdomains using token, account and Google provider emails; it has not been deployed. The Windows Stage identity candidate remains disconnected from UI and real-token transport.
+
+- Android Stage emulator incident on 2026-11-27: the connected-test runner removed Stage app data on `echo_manual_standby_test`. Owner said the emulator is fine; preserve existing AVDs and data, never uninstall or clear Echo, and use a separately verified fresh emulator for further checks. See [LOGS.md](LOGS.md).
+
+- Demo-only deletion-fence rules allowed a fence and protected write in the same Firestore commit or RTDB multipath update. Full deletion remains unsafe until same-request fencing and durable cross-service recovery are designed and tested. No prototype rules were deployed.
+
+- 2026-11-15 review: the local Android real-account Stage path is independently reviewed and has focused unit coverage; the Stage server remains gated and cross-platform real-account acceptance is incomplete. The Windows production account adapter must not be reused for Stage. No Stage account enrollment or deletion capability is implied. See [SOCIAL_0.3.md](SOCIAL_0.3.md).
+
 - The isolated `social-integration` worktree contains a Phase 1 candidate based on remote `main` `5519096c6704645ef20e962e26e1e6340176e0cd`. It is not deployed or released. The Android and Windows social API and invite origins are blank; social is unavailable until separately authorized configuration and deployment. See [SOCIAL_0.3.md](SOCIAL_0.3.md).
+- Social Stage uses synthetic Alice/Bob identities and a loopback-only local Worker/D1 fixture; it never uses Google credentials or production account services. This is a test path, not a deployed or live-auth acceptance. Stage social actions emit fixed-label diagnostics; logs must exclude tokens, identities and payloads. Android Stage package and signing SHA are registered in the isolated Spark test project; The isolated Google provider and OAuth clients are configured; an owner screenshot shows successful Android Stage diagnostic sign-in, separate from social. A public Stage-only invite landing exists; Android domain verification passed on a disposable emulator.
 - Cloudflare Workers/D1 Free is the selected backend candidate. Zero cost is mandatory: do not enable billing or paid plans. Quota exhaustion can make social unavailable, without weakening privacy. The Worker must not receive Firebase library credentials. Full Echo account/cloud/Auth deletion is not implemented; a separately reviewed, resumable privilege boundary is required and the local library must be retained.
 - Social setup is optional. On confirmed setup, online and current-song sharing start enabled and can be independently disabled; sign-in alone must never publish activity. Phase 1 publishes no activity or listening sessions. Profiles, usernames, friend requests, blocks and social-only deletion have candidate code and require the verification and limitations in the social plan.
 

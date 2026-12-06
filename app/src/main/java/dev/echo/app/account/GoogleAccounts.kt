@@ -44,6 +44,12 @@ class GoogleAccounts @Inject constructor(@ApplicationContext private val context
     fun chooseAccountIntent(): Intent = AccountManager.newChooseAccountIntent(null, null, arrayOf("com.google"),
         "Choose a Google account for Echo", null, null, null)
 
+    /** Stage diagnostic uses an explicit account without storing account or token state. */
+    internal suspend fun authorizeStageTest(account: Account): GoogleAuthorization {
+        check(dev.echo.app.BuildConfig.STAGING && stageTestAccountAllowed(account)) { "This account is not allowed in the Stage test" }
+        return token(account, EMAIL_SCOPE)
+    }
+
     suspend fun signIn(account: Account): GoogleAuthorization {
         require(account.type == "com.google" && account.name.isNotBlank()) { "Choose a Google account" }
         val authorization = token(account, EMAIL_SCOPE)
@@ -139,3 +145,17 @@ internal fun parseGoogleProfile(json: String): GoogleProfile {
     require(profile.optBoolean("verified_email") && email.length in 3..320 && '@' in email && subject.isNotBlank() && subject.length <= 256) { "Google returned an unverified account" }
     return GoogleProfile(email, subject)
 }
+
+internal fun stageTestEmailAllowed(email: String): Boolean {
+    if (email.length !in 3..320 || email != email.trim() || email.any(Char::isWhitespace) || email.count { it == '@' } != 1) return false
+    val local = email.substringBefore('@')
+    val domain = email.substringAfter('@').lowercase()
+    if (local.isEmpty() || local.startsWith('.') || local.endsWith('.') || ".." in local ||
+        !local.matches(Regex("""[A-Za-z0-9.!#${'$'}%&'*+/=?^_`{|}~-]+"""))) return false
+    val labels = domain.split('.')
+    if (labels.size < 2 || labels.any { it.isEmpty() || it.length > 63 ||
+            !it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")) }) return false
+    return listOf("aspora.com", "nirmauni.ac.in").none { domain == it || domain.endsWith(".$it") }
+}
+internal fun stageTestAccountAllowed(account: Account): Boolean =
+    account.type == "com.google" && stageTestEmailAllowed(account.name)

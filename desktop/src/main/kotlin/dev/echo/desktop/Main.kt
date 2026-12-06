@@ -135,7 +135,8 @@ internal fun desktopDataDirectory(stagingMode: Boolean, localAppData: String?, u
         else base.resolve("EchoMusic")
 }
 
-internal fun launchDesktop(stagingMode: Boolean) = application {
+internal fun launchDesktop(stagingMode: Boolean, stageSocial: Boolean = false) = application {
+    require(!stageSocial || stagingMode)
     val dataDirectory = remember(stagingMode) {
         desktopDataDirectory(stagingMode, System.getenv("LOCALAPPDATA"), System.getProperty("user.home"),
             System.getProperty("echo.staging.data"))
@@ -198,7 +199,7 @@ internal fun launchDesktop(stagingMode: Boolean) = application {
                 background = androidx.compose.ui.graphics.lerp(DarkCanvas, accent, .04f), surface = androidx.compose.ui.graphics.lerp(DarkPanel, accent, .06f), onSurface = Color(0xFFEAF0F7))
         MaterialTheme(colorScheme = colors) {
             if (store != null && player != null) DesktopApp(store, provider, player, offline, stagingMode, preferences,
-                desktopSpotifyArchiveDirectory(dataDirectory), dataDirectory.resolve("google-account.dpapi"), { artworkUri = it })
+                desktopSpotifyArchiveDirectory(dataDirectory), dataDirectory.resolve("google-account.dpapi"), stageSocial, { artworkUri = it })
             else Surface(Modifier.fillMaxSize(), color = Canvas) {
                 Column(Modifier.padding(60.dp), verticalArrangement = Arrangement.Center) {
                     Text("Your library needs attention", fontSize = 28.sp, fontWeight = FontWeight.Bold)
@@ -219,7 +220,7 @@ fun main() = launchDesktop(stagingMode = false)
 @OptIn(ExperimentalComposeUiApi::class)
 private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player: DesktopPlayback,
     offline: DesktopOfflineRepository, stagingMode: Boolean, preferences: DesktopPreferences,
-    spotifyArchiveDirectory: java.nio.file.Path, accountFile: java.nio.file.Path, onArtwork: (String?) -> Unit) {
+    spotifyArchiveDirectory: java.nio.file.Path, accountFile: java.nio.file.Path, stageSocial: Boolean, onArtwork: (String?) -> Unit) {
     val scope = rememberCoroutineScope()
     val updater = remember { DesktopUpdater() }
     val update by updater.state.collectAsState()
@@ -826,7 +827,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     Spacer(Modifier.height(26.dp))
                     if (page == "Settings") {
                         DesktopSocialPanel(signedIn = account.email != null, accountId = account.email, stagingMode = stagingMode,
-                            offlineOnly = downloads.offlineOnly, google = google)
+                            offlineOnly = downloads.offlineOnly, google = google, stageSocial = stageSocial)
                         DesktopSpotifySettingsPage(preferences,
                             onImport = { importInitialFilePicker = true; showImport = true },
                             onBrowse = { page = "Spotify archive" },

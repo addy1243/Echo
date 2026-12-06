@@ -78,6 +78,24 @@ tasks.register<JavaExec>("runStage") {
     jvmArgs("--add-modules=jdk.httpserver")
 }
 
+tasks.register<JavaExec>("runStageIdentityDiagnostic") {
+    group = "application"
+    description = "Run the test-runtime-only isolated Stage Google identity diagnostic; never packaged."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.echo.desktop.StageIdentityDiagnosticKt")
+    jvmArgs("--add-modules=jdk.httpserver")
+}
+
+tasks.register<JavaExec>("runStageSocialMock") {
+    group = "application"
+    description = "Run the test-runtime-only Stage social UI with synthetic sessions and in-memory data."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.echo.desktop.StageDesktopSocialPreviewKt")
+    jvmArgs("--add-modules=jdk.httpserver")
+}
+
 compose.desktop {
     application {
         mainClass = "dev.echo.desktop.MainKt"

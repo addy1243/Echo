@@ -9,6 +9,17 @@ const json = (body, status = 200) => Response.json(body, { status, headers: { "c
 const uidPair = (a, b) => a < b ? [a, b] : [b, a];
 const safe = value => typeof value === "string" && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f\u007f]/.test(value);
 const versionToken = /^[0-9a-f]{32}\.[0-9a-f]{32}$/;
+const blockedStageDomains = ["aspora.com", "nirmauni.ac.in"];
+function isBlockedStageEmail(email) {
+  if (typeof email !== "string") return true;
+  const parts = email.split("@");
+  if (email.length < 3 || email.length > 320 || email !== email.trim() || /\s/.test(email) || parts.length !== 2) return true;
+  const [local, rawDomain] = parts, domain = rawDomain.toLowerCase();
+  if (!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local) || local.startsWith(".") || local.endsWith(".") || local.includes("..")) return true;
+  const labels = domain.split(".");
+  if (labels.length < 2 || labels.some(label => !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label))) return true;
+  return blockedStageDomains.some(blocked => domain === blocked || domain.endsWith(`.${blocked}`));
+}
 const profileDto = row => ({ userId: row.uid, username: row.username, displayName: row.display_name, avatar: row.avatar });
 const ownDto = row => ({ ...profileDto(row), onlineVisible: !!row.online_visible, currentSongVisible: !!row.song_visible, version: row.version, setupEpoch: row.setup_epoch });
 const encodeB64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -27,6 +38,21 @@ async function authenticate(request, env) {
   catch { fail(401, "unauthorized"); }
   const now = Math.floor(Date.now() / 1000);
   if (header.alg !== "RS256" || typeof header.kid !== "string" || claims.aud !== project || claims.iss !== `https://securetoken.google.com/${project}` || !safe(claims.sub) || claims.email_verified !== true || claims.firebase?.sign_in_provider !== "google.com" || !Number.isInteger(claims.auth_time) || !Number.isInteger(claims.iat) || claims.auth_time > claims.iat || claims.auth_time > now + 5 || claims.iat > now + 60 || !Number.isInteger(claims.exp) || claims.exp <= now || claims.exp-claims.iat>3600) fail(401, "unauthorized");
+  // This isolated Firebase project is for explicitly approved Stage accounts only.
+  if (project === "echo-social-test-261113") {
+    let allowed, additional = [];
+    try { allowed = JSON.parse(env.STAGE_ALLOWED_UIDS); } catch { fail(503, "identity_unavailable"); }
+    if (!Array.isArray(allowed) || allowed.length < 1 || allowed.length > 10 ||
+        allowed.some(uid => typeof uid !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) ||
+        new Set(allowed).size !== allowed.length) fail(503, "identity_unavailable");
+    if (env.STAGE_ADDITIONAL_ALLOWED_UIDS !== undefined) {
+      try { additional = JSON.parse(env.STAGE_ADDITIONAL_ALLOWED_UIDS); } catch { fail(503, "identity_unavailable"); }
+      if (!Array.isArray(additional) || additional.length < 1 || additional.length > 2 ||
+          additional.some(uid => typeof uid !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) ||
+          new Set(additional).size !== additional.length) fail(503, "identity_unavailable");
+    }
+    if (![...allowed, ...additional].includes(claims.sub)) fail(401, "unauthorized");
+  }
   try {
     const fetchCerts = async () => {
       if (!certRefresh) certRefresh = (async () => {
@@ -52,7 +78,9 @@ async function authenticate(request, env) {
     if (!response.ok) fail(response.status === 400 || response.status === 401 ? 401 : 503, response.status === 400 || response.status === 401 ? "unauthorized" : "identity_unavailable");
     const result = await response.json();
     const account = result.users?.find(user => user.localId === claims.sub);
-    if (!account || account.disabled === true || account.emailVerified !== true || !account.providerUserInfo?.some(provider => provider.providerId === "google.com") || (account.validSince != null && Number(account.validSince) >= claims.auth_time)) fail(401, "unauthorized");
+    const googleProviders = account?.providerUserInfo?.filter(provider => provider.providerId === "google.com") || [];
+    if (!account || account.disabled === true || account.emailVerified !== true || !googleProviders.length || (account.validSince != null && Number(account.validSince) >= claims.auth_time)) fail(401, "unauthorized");
+    if (project === "echo-social-test-261113" && (isBlockedStageEmail(claims.email) || isBlockedStageEmail(account.email) || googleProviders.some(provider => isBlockedStageEmail(provider.email)))) fail(401, "unauthorized");
   } catch (error) { if (error instanceof ApiError) throw error; fail(503, "identity_unavailable"); }
   return claims.sub;
 }

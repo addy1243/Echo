@@ -48,6 +48,7 @@ import dev.echo.data.firebase.GroupActionV2
 import dev.echo.data.firebase.parseRemoteQueueCapture
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -86,6 +87,14 @@ class EchoViewModel @Inject constructor(
     private val connectedParticipation: ConnectedPlaybackParticipation,
 ) : ViewModel() {
     internal var requestedDownloads by mutableStateOf(false)
+    internal var requestedStageInviteProfile by mutableStateOf(false)
+    internal var pendingStageInvite by mutableStateOf<String?>(null)
+    internal fun acceptStageInvite(link: String) {
+        if (BuildConfig.STAGING && link.length <= 2048 && socialApi.acceptsInviteLink(link)) {
+            pendingStageInvite = link
+            requestedStageInviteProfile = true
+        }
+    }
     val offlineSongs = offline.songs
     val sleepTimerRemainingMs = sleepTimer.remainingMs
     fun setSleepTimer(minutes: Int) { sleepTimer.start(minutes) }
@@ -150,10 +159,26 @@ class EchoViewModel @Inject constructor(
     private var socialJob: Job? = null
     @Volatile private var socialRequestGuard: (() -> Unit)? = null
     private var socialAccountGeneration = 0L
-    private val socialApi = dev.echo.app.account.SocialApiClient(beforeRequest = {
+    var stageSocialAccount by mutableStateOf("bob"); private set
+    var stageRealActive by mutableStateOf(false); private set
+    fun selectStageSocialAccount(account: String) {
+        check(BuildConfig.STAGING && account in setOf("alice", "bob"))
+        if (!stageRealActive && account == stageSocialAccount) return
+        val prior = socialJob
+        prior?.cancel()
+        dev.echo.app.account.StageRealSocial.clear()
+        stageRealActive = false
+        stageSocialAccount = account
+        clearSocialState()
+        viewModelScope.launch { prior?.cancelAndJoin(); if (!stageRealActive && stageSocialAccount == account) loadSocial() }
+    }
+    private val socialGuard: () -> Unit = {
         check(!offline.settings.value.offlineOnly) { "Turn off Offline mode to use social" }
         socialRequestGuard?.invoke()
-    })
+    }
+    private val syntheticSocialApi = dev.echo.app.account.SocialApiClient(beforeRequest = socialGuard)
+    private val realStageSocialApi by lazy { dev.echo.app.account.SocialApiClient.realStage(socialGuard) }
+    private val socialApi get() = if (BuildConfig.STAGING && stageRealActive) realStageSocialApi else syntheticSocialApi
     private var socialSetupEpoch: Long? = null
     private data class PendingSocialAction(
         val identity: dev.echo.app.account.SocialAccountIdentity,
@@ -530,7 +555,7 @@ class EchoViewModel @Inject constructor(
     fun loadSocial() {
         if (!socialApi.configured) { socialStatus = "Social is unavailable: no approved service endpoint is configured."; return }
         if (offline.settings.value.offlineOnly) { socialStatus = "Turn off Offline mode to use social."; return }
-        socialCall { token ->
+        socialCall("load") { token ->
             try {
                 val me = socialApi.getMe(token)
                 socialSetupEpoch = socialApi.readSetupEpoch(me)
@@ -546,7 +571,7 @@ class EchoViewModel @Inject constructor(
             socialStatus = null
         }
     }
-    fun saveSocialProfile(username: String, displayName: String, avatar: String, version: Int? = null) = socialCall { token ->
+    fun saveSocialProfile(username: String, displayName: String, avatar: String, version: Int? = null) = socialCall("save_profile") { token ->
         val previous = socialProfile
         val epoch = socialSetupEpoch ?: socialApi.getMe(token).let { me ->
             val rawEpoch = socialApi.readSetupEpoch(me)
@@ -563,38 +588,38 @@ class EchoViewModel @Inject constructor(
         loadSocialLists(token)
         socialStatus = "Social profile saved."
     }
-    fun setSocialVisibility(online: Boolean, currentSong: Boolean) = socialCall { token ->
+    fun setSocialVisibility(online: Boolean, currentSong: Boolean) = socialCall("set_visibility") { token ->
         socialProfile = socialApi.setVisibility(token, requireNotNull(socialProfile) { "Set up your social profile first" }, online, currentSong)
         socialStatus = "Sharing settings saved."
     }
     fun lookupSocial(username: String) {
         socialLookup = null
-        socialCall { token -> socialLookup = socialApi.lookup(token, username.trim()); socialStatus = null }
+        socialCall("lookup") { token -> socialLookup = socialApi.lookup(token, username.trim()); socialStatus = null }
     }
-    fun sendSocialRequest(userId: String, version: String) = socialCall { token ->
+    fun sendSocialRequest(userId: String, version: String) = socialCall("send_request") { token ->
         socialApi.createRequest(token, userId, version); socialLookup = null; loadSocialLists(token); socialStatus = "Friend request sent."
     }
-    fun respondSocialRequest(userId: String, action: String, version: String) = socialCall { token ->
+    fun respondSocialRequest(userId: String, action: String, version: String) = socialCall("respond_request") { token ->
         socialApi.requestAction(token, userId, action, version); loadSocialLists(token); socialStatus = "Friend request ${action}ed."
     }
-    fun removeSocialFriend(userId: String, version: String) = socialCall { token ->
+    fun removeSocialFriend(userId: String, version: String) = socialCall("remove_friend") { token ->
         socialApi.removeFriend(token, userId, version); loadSocialLists(token); socialStatus = "Friend removed."
     }
-    fun blockSocialUser(userId: String, version: String) = socialCall { token ->
+    fun blockSocialUser(userId: String, version: String) = socialCall("block") { token ->
         socialApi.setBlocked(token, userId, true, version); socialLookup = null; loadSocialLists(token); socialStatus = "User blocked."
     }
-    fun unblockSocialUser(userId: String, version: String) = socialCall { token ->
+    fun unblockSocialUser(userId: String, version: String) = socialCall("unblock") { token ->
         socialApi.setBlocked(token, userId, false, version); loadSocialLists(token); socialStatus = "User unblocked."
     }
-    fun createSocialInvite() = socialCall { token ->
+    fun createSocialInvite() = socialCall("create_invite") { token ->
         socialInvite = socialApi.createInvite(token).getString("url")
         socialStatus = "Invite created. It expires in 24 hours and can be used once."
     }
-    fun redeemSocialInvite(invite: String) = socialCall { token ->
+    fun redeemSocialInvite(invite: String) = socialCall("redeem_invite") { token ->
         socialApi.redeemInvite(token, invite.trim()); loadSocialLists(token)
         socialStatus = "Invite redeemed. A friend request was created; it was not auto-accepted."
     }
-    fun deleteSocialProfile() = socialCall { token ->
+    fun deleteSocialProfile() = socialCall("delete_profile") { token ->
         socialApi.deleteSocialProfile(token)
         socialSetupEpoch = null; socialProfile = null; socialFriends = null; socialIncoming = null; socialOutgoing = null; socialBlocks = null
         socialLookup = null; socialInvite = null
@@ -606,9 +631,34 @@ class EchoViewModel @Inject constructor(
         socialOutgoing = socialApi.requests(token, "outgoing").optJSONArray("items") ?: org.json.JSONArray()
         socialBlocks = socialApi.blocks(token).optJSONArray("items") ?: org.json.JSONArray()
     }
-    private fun socialCall(action: suspend (String) -> Unit) {
-        if (BuildConfig.STAGING) { socialStatus = "Social is disabled in Stage."; return }
-        if (accountBusy) return
+    private fun socialCall(label: String, action: suspend (String) -> Unit) {
+        if (BuildConfig.STAGING) android.util.Log.i("EchoSocialStage", "$label start")
+        if (accountBusy) { if (BuildConfig.STAGING) android.util.Log.i("EchoSocialStage", "$label busy"); return }
+        if (BuildConfig.STAGING) {
+            if (offline.settings.value.offlineOnly) { android.util.Log.i("EchoSocialStage", "$label offline"); socialStatus = "Turn off Offline mode to use social."; return }
+            val realIdentity = if (stageRealActive) dev.echo.app.account.StageRealSocial.current.value else null
+            if (stageRealActive && realIdentity == null) { socialStatus = "Sign in to the Stage test account again."; return }
+            val syntheticIdentity = stageSocialAccount
+            socialJob = accountAction {
+                val guard: () -> Unit = {
+                    if (realIdentity != null) dev.echo.app.account.StageRealSocial.requireActive(realIdentity, offline.settings.value.offlineOnly)
+                    else check(!stageRealActive && stageSocialAccount == syntheticIdentity && !offline.settings.value.offlineOnly)
+                }
+                try {
+                    socialRequestGuard = guard; guard()
+                    action(realIdentity?.idToken ?: "stage-$syntheticIdentity")
+                    guard()
+                    android.util.Log.i("EchoSocialStage", "$label success")
+                } catch (cancelled: CancellationException) { android.util.Log.i("EchoSocialStage", "$label cancelled"); throw cancelled }
+                catch (error: Exception) {
+                    if (realIdentity != null && error is dev.echo.app.account.SocialApiException && error.status in setOf(401, 403)) {
+                        dev.echo.app.account.StageRealSocial.clear()
+                    }
+                    android.util.Log.i("EchoSocialStage", "$label failure"); socialStatus = error.message ?: "Stage social request failed; retry."
+                } finally { socialRequestGuard = null }
+            }
+            return
+        }
         if (offline.settings.value.offlineOnly) { socialStatus = "Turn off Offline mode to use social."; return }
         if (!socialApi.configured) { socialStatus = "Social is unavailable: no approved service endpoint is configured."; return }
         socialJob = accountAction {
@@ -726,6 +776,19 @@ class EchoViewModel @Inject constructor(
             }
         }
         if (BuildConfig.STAGING) viewModelScope.launch {
+            dev.echo.app.account.StageRealSocial.current.collect { identity ->
+                val active = identity != null
+                if (active != stageRealActive || active) {
+                    val prior = socialJob
+                    prior?.cancel()
+                    stageRealActive = active
+                    clearSocialState()
+                    prior?.cancelAndJoin()
+                    if (active && dev.echo.app.account.StageRealSocial.current.value === identity && !offline.settings.value.offlineOnly) loadSocial()
+                }
+            }
+        }
+        if (BuildConfig.STAGING) viewModelScope.launch {
             stage.state.collect { state ->
                 connectedPlaybackState.value = state
                 connectedPlaybackV2State.value = stage.v2State.value
@@ -788,6 +851,12 @@ class EchoViewModel @Inject constructor(
     fun setOfflineOnly(enabled: Boolean) {
         offline.setOfflineOnly(enabled)
         if (enabled) {
+            if (BuildConfig.STAGING && stageRealActive) {
+                socialJob?.cancel()
+                dev.echo.app.account.StageRealSocial.clear()
+                stageRealActive = false
+                clearSocialState()
+            }
             searchJob?.cancel(); matchingJob?.cancel()
             if (socialJob?.isActive == true || pendingSocialAction != null) {
                 pendingSocialAction = null

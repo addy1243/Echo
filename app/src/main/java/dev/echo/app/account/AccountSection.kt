@@ -72,8 +72,19 @@ import kotlinx.coroutines.withContext
 @Composable internal fun AccountSection(vm: EchoViewModel) {
     if (dev.echo.app.BuildConfig.STAGING) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Stage account disabled", style = MaterialTheme.typography.titleLarge)
-            Text("This Stage install is separate from Echo Music. Admin adds local demo players; no Google account or cloud sync is used.")
+            Text("Stage test accounts", style = MaterialTheme.typography.titleLarge)
+            Text("This Stage install is separate from Echo Music. Social uses synthetic accounts locally or an explicitly selected isolated test account. Cloud library sync remains disabled.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("alice", "bob").forEach { account ->
+                    OutlinedButton(enabled = vm.stageRealActive || vm.stageSocialAccount != account, onClick = { vm.selectStageSocialAccount(account) }) { Text("Use Stage ${account.replaceFirstChar { it.uppercase() }}") }
+                }
+            }
+            val stageContext = androidx.compose.ui.platform.LocalContext.current
+            OutlinedButton(onClick = {
+                stageContext.startActivity(android.content.Intent().setClassName(stageContext, "dev.echo.app.account.StageGoogleAuthActivity"))
+            }) { Text("Test isolated Google sign-in") }
+            Text(if (vm.stageRealActive) "Stage identity: signed-in test account" else "Stage identity: ${vm.stageSocialAccount}")
+            SocialSection(vm)
         }
         return
     }
@@ -126,7 +137,10 @@ import kotlinx.coroutines.withContext
     var avatarMenu by rememberSaveable { mutableStateOf(false) }
     var editingProfile by rememberSaveable { mutableStateOf(false) }
     var lookup by rememberSaveable { mutableStateOf("") }
-    var invite by rememberSaveable { mutableStateOf("") }
+    var invite by remember { mutableStateOf("") }
+    LaunchedEffect(vm.pendingStageInvite) {
+        vm.pendingStageInvite?.let { invite = it; vm.pendingStageInvite = null }
+    }
     var confirmDelete by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     LaunchedEffect(vm, vm.socialConfigured, offline.offlineOnly) { if (vm.socialConfigured && !offline.offlineOnly) vm.loadSocial() }

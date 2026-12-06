@@ -5,7 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import worker from "../src/worker.js";
 
-const project="echo-social-test-261113", temp=process.env.ECHO_CLOUDFLARE_FEASIBILITY||"C:/Users/adars/AppData/Local/Temp/echo-cloudflare-feasibility";
+const project="echo-social-mock-test", temp=process.env.ECHO_CLOUDFLARE_FEASIBILITY||"C:/Users/adars/AppData/Local/Temp/echo-cloudflare-feasibility";
 const pairTokenPattern=/^[0-9a-f]{32}\.[0-9a-f]{32}$/;
 process.env.XDG_CONFIG_HOME=path.join(temp,"xdg"); process.env.WRANGLER_SEND_METRICS="false";
 const localRequire=createRequire(path.join(temp,"package.json")),{getPlatformProxy}=localRequire("wrangler");

@@ -31,6 +31,11 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH") {
             model.playFromSearch(intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty())
         }
+        if (BuildConfig.STAGING && intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "https") {
+            val invite = intent.data.toString()
+            intent.data = null
+            model.acceptStageInvite(invite)
+        }
         val scheme = if (BuildConfig.STAGING) "echomusic-stage" else "echomusic"
         intent?.data?.let { if (it.scheme == scheme && it.host == "oauth" && it.path == "/spotify") model.spotifyCallback(it) }
     }

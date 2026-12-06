@@ -5,9 +5,12 @@ plugins {
     alias(libs.plugins.kotlin.kapt)
     alias(libs.plugins.hilt)
 }
+val stageFirebaseApiKey = providers.environmentVariable("ECHO_STAGE_FIREBASE_API_KEY").orElse("").get()
+require(stageFirebaseApiKey.isEmpty() || stageFirebaseApiKey.matches(Regex("[A-Za-z0-9_-]{20,200}"))) { "Invalid Stage Firebase API key" }
 val spotifyClientId = providers.gradleProperty("spotifyClientId").orElse("").get()
 require(spotifyClientId.isEmpty() || spotifyClientId.matches(Regex("[a-zA-Z0-9]{32}"))) { "spotifyClientId must be the public 32-character Spotify app ID" }
 android {
+    testBuildType = providers.gradleProperty("echoTestBuildType").orElse("debug").get()
     namespace = "dev.echo.app"
     compileSdk = 36
     defaultConfig {
@@ -16,13 +19,14 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("echoVersionCode").orElse("18").get().toInt()
         versionName = providers.gradleProperty("echoVersionName").orElse("0.2.7").get()
-        testInstrumentationRunner = "dev.echo.app.EchoTestRunner"
+        testInstrumentationRunner = if (providers.gradleProperty("echoTestBuildType").orElse("debug").get() == "stage") "androidx.test.runner.AndroidJUnitRunner" else "dev.echo.app.EchoTestRunner"
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
         buildConfigField("boolean", "STAGING", "false")
         manifestPlaceholders["spotifyRedirectScheme"] = "echomusic"
     }
     buildFeatures { compose = true; buildConfig = true }
     sourceSets["main"].assets.srcDir(rootProject.file("licenses"))
+    if (providers.gradleProperty("echoTestBuildType").orElse("debug").get() == "stage") sourceSets["androidTest"].java.setSrcDirs(emptyList<String>())
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
     kotlinOptions { jvmTarget = "17" }
     buildTypes {
@@ -33,6 +37,7 @@ android {
             applicationIdSuffix = ".stage"
             versionNameSuffix = "-stage"
             buildConfigField("boolean", "STAGING", "true")
+            buildConfigField("String", "STAGE_FIREBASE_API_KEY", "\"$stageFirebaseApiKey\"")
             manifestPlaceholders["spotifyRedirectScheme"] = "echomusic-stage"
         }
     }
