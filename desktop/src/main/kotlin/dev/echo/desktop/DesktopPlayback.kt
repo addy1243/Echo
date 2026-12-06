@@ -65,6 +65,18 @@ internal fun desktopAudioOnlyMediaOptions(): List<String> = listOf(":no-video")
 internal fun desktopVideoSwitchError(currentError: String?, recoveringVideoFailure: Boolean): String? =
     if (recoveringVideoFailure) currentError else null
 
+internal fun preferMuxedDesktopVideo(selection: dev.echo.data.provider.YouTubeVideoSelection) =
+    selection.muxedFallback?.let { muxed -> selection.copy(source = muxed, requiresAudioSlave = false, muxedFallback = selection.source) }
+        ?: selection
+
+internal fun desktopVideoFallbackRequiresAudioSlave(selection: dev.echo.data.provider.YouTubeVideoSelection?,
+    original: dev.echo.data.provider.YouTubeVideoSelection?) = selection?.requiresAudioSlave == false &&
+    original?.requiresAudioSlave == true && selection.muxedFallback != null
+
+internal fun matchingDesktopVideoRefresh(expected: PlayableSource,
+    refreshed: dev.echo.data.provider.YouTubeVideoSelection): PlayableSource? =
+    listOfNotNull(refreshed.source, refreshed.muxedFallback).firstOrNull { sameDesktopYouTubeRepresentation(expected, it) }
+
 internal fun desktopHasSelectedAudioTrack(trackId: Int, tracks: List<uk.co.caprica.vlcj.player.base.TrackDescription>): Boolean =
     trackId >= 0 && tracks.any { it.id() == trackId }
 
@@ -389,7 +401,7 @@ class DesktopPlayback internal constructor(
     private var cachedVideoLease: CachedStageVideo? = null
     private var videoLocator: String? = null
     private var videoRequiresAudioSlave = false
-    val videoCanvas = Canvas()
+    val videoCanvas = Canvas().apply { isFocusable = false }
     private var videoSurface: uk.co.caprica.vlcj.player.embedded.videosurface.VideoSurface? = null
     private var boundVideoCanvas: Canvas? = null
     private var videoCanvasHandoffId = 0L
@@ -1304,8 +1316,10 @@ class DesktopPlayback internal constructor(
                 replacementVideoLease = if (enabled && stagePreparationEnabled) runCatching {
                     stageVideoCache?.pin(track.id)
                 }.getOrNull() else null
-                val selection = if (enabled && replacementVideoLease == null) provider.resolveVideoSelection(track)
-                    ?: error("No compatible video is available") else null
+                val originalSelection = if (enabled && replacementVideoLease == null)
+                    provider.cachedVideoSelection(track) ?: provider.resolveVideoSelection(track)
+                        ?: error("No compatible video is available") else null
+                val selection = originalSelection?.let(::preferMuxedDesktopVideo)
                 selection?.let { check(validDesktopYouTubeSource(it.source)) { "The recording returned an unsupported media source" } }
                 if (offline?.state?.value?.offlineOnly == true || generation != ticket ||
                     !desktopVideoSwitchSnapshotMatches(state.value, track.id, occurrence) || state.value.error != null) {
@@ -1348,9 +1362,8 @@ class DesktopPlayback internal constructor(
                             replacementVideo = createVideoRelay(track, ticket, occurrence, resolvedSelection.source,
                                 resolvedSelection.requiresAudioSlave, candidateIsCurrent = { replacementVideo === it }) {
                                 provider.resolveVideoSelection(track)?.takeIf { refreshed ->
-                                    refreshed.requiresAudioSlave == resolvedSelection.requiresAudioSlave &&
-                                        sameDesktopYouTubeRepresentation(resolvedSelection.source, refreshed.source)
-                                }?.source
+                                    matchingDesktopVideoRefresh(resolvedSelection.source, refreshed) != null
+                                }?.let { matchingDesktopVideoRefresh(resolvedSelection.source, it) }
                             }
                             activeVideoRequiresAudioSlave = resolvedSelection.requiresAudioSlave
                         } else activeVideoRequiresAudioSlave = replacementVideoLease!!.requiresAudioSlave
@@ -1363,16 +1376,17 @@ class DesktopPlayback internal constructor(
                         } catch (videoError: Throwable) {
                             if (videoError is CancellationException || !isCurrent()) throw videoError
                             val fallback = videoSelection?.muxedFallback
-                            if (replacementVideoLease != null || videoSelection?.requiresAudioSlave != true || fallback == null) throw videoError
+                            val fallbackNeedsAudioSlave = desktopVideoFallbackRequiresAudioSlave(videoSelection, originalSelection)
+                            if (replacementVideoLease != null || fallback == null ||
+                                videoSelection?.requiresAudioSlave != true && !fallbackNeedsAudioSlave) throw videoError
                             replacementVideo?.close()
-                            replacementVideo = createVideoRelay(track, ticket, occurrence, fallback, false,
+                            replacementVideo = createVideoRelay(track, ticket, occurrence, fallback, fallbackNeedsAudioSlave,
                                 candidateIsCurrent = { replacementVideo === it }) {
-                                provider.resolveVideoSelection(track)?.muxedFallback?.takeIf {
-                                    sameDesktopYouTubeRepresentation(fallback, it)
-                                }
+                                provider.resolveVideoSelection(track)?.let { matchingDesktopVideoRefresh(fallback, it) }
                             }
-                            activeVideoRequiresAudioSlave = false
-                            playNativePaused(native, replacementVideo!!.uri, videoMediaOptions(null), requireAudioTrack = true,
+                            activeVideoRequiresAudioSlave = fallbackNeedsAudioSlave
+                            playNativePaused(native, replacementVideo!!.uri,
+                                videoMediaOptions(previousAudioLocator.takeIf { fallbackNeedsAudioSlave }), requireAudioTrack = true,
                                 startPositionMs = position, isCurrent = ::isCurrent)
                         }
                     } else playNativePaused(native, previousAudioLocator, desktopAudioOnlyMediaOptions(), startPositionMs = position)

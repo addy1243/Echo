@@ -20,6 +20,8 @@ internal class SpaceShortcutInputMode {
     private var pointerInput = false
 
     fun pointerInput() { pointerInput = true }
-    fun keyboardInput() { pointerInput = false }
+    fun keyboardInput(shortcutModifierPressed: Boolean) {
+        if (!shortcutModifierPressed) pointerInput = false
+    }
     fun shouldHandlePlaybackShortcut(textInputFocused: Boolean) = pointerInput && !textInputFocused
 }

@@ -17,3 +17,6 @@ internal fun desktopShortcutAction(key: Key, ctrl: Boolean, shift: Boolean, alt:
     ctrl && key == Key.M -> DesktopShortcutAction.MUTE
     else -> null
 }
+
+internal fun desktopShouldHandleShortcut(action: DesktopShortcutAction?, textInputFocused: Boolean) =
+    action != null && !textInputFocused

@@ -3,6 +3,7 @@ package dev.echo.desktop
 import dev.echo.core.PlayableSource
 import dev.echo.core.Track
 import dev.echo.core.connected.RepeatModeV2
+import dev.echo.data.provider.YouTubeVideoSelection
 import java.nio.file.Files
 import org.junit.Assert.*
 import org.junit.Test
@@ -37,6 +38,22 @@ class DesktopPlaybackTest {
     @Test fun videoFailureErrorSurvivesAutomaticAudioRestore() {
         assertEquals("Video stopped; restoring audio", desktopVideoSwitchError("Video stopped; restoring audio", true))
         assertNull(desktopVideoSwitchError("Old switch error", false))
+    }
+    @Test fun focusedVideoPrefersMuxedRepresentationAndRefreshesOnlyTheSameRepresentation() {
+        val separate = PlayableSource("https://r1.googlevideo.com/videoplayback?itag=248", mimeType = "video/webm")
+        val muxed = PlayableSource("https://r1.googlevideo.com/videoplayback?itag=22", mimeType = "video/mp4")
+        val preferred = preferMuxedDesktopVideo(YouTubeVideoSelection(separate, requiresAudioSlave = true, muxedFallback = muxed))
+        assertEquals(muxed, preferred.source)
+        assertFalse(preferred.requiresAudioSlave)
+        assertEquals(separate, preferred.muxedFallback)
+        assertTrue(desktopVideoFallbackRequiresAudioSlave(preferred, YouTubeVideoSelection(separate, true, muxed)))
+        assertFalse(desktopVideoFallbackRequiresAudioSlave(preferred, YouTubeVideoSelection(muxed, false)))
+
+        val refreshed = YouTubeVideoSelection(separate.copy(uri = "https://r2.googlevideo.com/videoplayback?itag=248"), true,
+            muxed.copy(uri = "https://r2.googlevideo.com/videoplayback?itag=22"))
+        assertEquals(refreshed.muxedFallback, matchingDesktopVideoRefresh(preferred.source, refreshed))
+        assertEquals(refreshed.source, matchingDesktopVideoRefresh(preferred.muxedFallback!!, refreshed))
+        assertNull(matchingDesktopVideoRefresh(PlayableSource("https://r2.googlevideo.com/videoplayback?itag=18", mimeType = "video/mp4"), refreshed))
     }
     @Test fun focusedVideoAttemptsOncePerReadyYouTubeOccurrence() {
         val track = song("aaaaaaaaaaa")

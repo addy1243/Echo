@@ -68,6 +68,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -590,7 +591,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     val presentedPlaying = presentation.playing
     val presentedPosition = presentation.positionMs
     val presentedDuration = presentation.durationMs
-    val stageSaverCanvas = remember(player) { java.awt.Canvas() }
+    val stageSaverCanvas = remember(player) { java.awt.Canvas().apply { isFocusable = false } }
     val localFocusedVideo = desktopLocalVideoEligible(stagingMode, stageLiveLocal, remoteFocused, focusedGroup != null)
     val localStageVideo = (!stagingMode || stageLiveLocal) && !remoteFocused && focusedGroup == null
     var focusedVideoRequested by remember { mutableStateOf(false) }
@@ -1098,6 +1099,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         if (event.type != KeyEventType.KeyDown) return false
         if (event.key == Key.Spacebar && !spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused)) return false
         val action = desktopShortcutAction(event.key, event.isCtrlPressed, event.isShiftPressed, event.isAltPressed)
+        if (!desktopShouldHandleShortcut(action, textInputFocused)) return false
         if (action == DesktopShortcutAction.TOGGLE_PLAYBACK && !spaceShortcutRepeatGuard.press()) return true
         return when (action) {
             DesktopShortcutAction.TOGGLE_PLAYBACK -> { toggleFocusedPlayback(); true }
@@ -1110,6 +1112,24 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             DesktopShortcutAction.MUTE -> { player.setVolume(if (playback.volume > 0f) 0f else .7f); true }
             null -> false
         }
+    }
+    fun handleShortcutPreview(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        if (event.key == Key.Spacebar && event.type == KeyEventType.KeyUp &&
+            spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused)) {
+            return spaceShortcutRepeatGuard.release()
+        }
+        if (event.type != KeyEventType.KeyDown) return false
+        if (event.key == Key.Spacebar && spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused) &&
+            !event.isCtrlPressed && !event.isAltPressed) {
+            if (spaceShortcutRepeatGuard.press()) toggleFocusedPlayback()
+            return true
+        }
+        if (event.key != Key.Spacebar) {
+            val modifierKey = event.key in setOf(Key.CtrlLeft, Key.CtrlRight, Key.AltLeft, Key.AltRight,
+                Key.MetaLeft, Key.MetaRight)
+            spaceShortcutInputMode.keyboardInput(modifierKey || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed)
+        }
+        return false
     }
     val dockFooter: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier) {
@@ -1179,17 +1199,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             if (dockQueueOpen && it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
                 queueOpen = false
                 true
-            } else if (it.key == Key.Spacebar && it.type == KeyEventType.KeyUp &&
-                spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused)) {
-                spaceShortcutRepeatGuard.release()
-            } else if (it.key == Key.Spacebar && it.type == KeyEventType.KeyDown &&
-                spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused) && !it.isCtrlPressed && !it.isAltPressed) {
-                if (spaceShortcutRepeatGuard.press()) toggleFocusedPlayback()
-                true
-            } else if (it.type == KeyEventType.KeyDown) {
-                spaceShortcutInputMode.keyboardInput()
-                false
-            } else false
+            } else handleShortcutPreview(it)
         }) {
         Box(Modifier.fillMaxSize().semantics { if (fullPlayerOnScreen) hideFromAccessibility() }) {
         Column {
@@ -1575,7 +1585,9 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         },
     )
     if (fullPlayerOnScreen) {
-        Box(Modifier.fillMaxSize().onPreviewKeyEvent {
+        Box(Modifier.fillMaxSize()
+            .onPointerEvent(PointerEventType.Press) { spaceShortcutInputMode.pointerInput() }
+            .onKeyEvent(::handleShortcut).onPreviewKeyEvent {
             if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
                 when {
                     videoFullscreen -> onExitVideoFullscreen()
@@ -1585,7 +1597,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     else -> closeFullPlayerSafely()
                 }
                 true
-            } else false
+            } else handleShortcutPreview(it)
         }.focusProperties { onExit = { cancelFocusChange() } }.focusGroup()) {
             Box(Modifier.fillMaxSize().semantics { hideFromAccessibility() }.pointerInput(Unit) {
                 awaitPointerEventScope {

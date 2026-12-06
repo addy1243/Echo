@@ -9,7 +9,16 @@ class DesktopSpaceShortcutRepeatGuardTest {
         mode.pointerInput()
         assertEquals(true, mode.shouldHandlePlaybackShortcut(textInputFocused = false))
         assertEquals(false, mode.shouldHandlePlaybackShortcut(textInputFocused = true))
-        mode.keyboardInput()
+        mode.keyboardInput(shortcutModifierPressed = false)
+        assertEquals(false, mode.shouldHandlePlaybackShortcut(textInputFocused = false))
+    }
+
+    @Test fun modifierShortcutDoesNotSwitchOutOfPointerMode() {
+        val mode = SpaceShortcutInputMode()
+        mode.pointerInput()
+        mode.keyboardInput(shortcutModifierPressed = true)
+        assertEquals(true, mode.shouldHandlePlaybackShortcut(textInputFocused = false))
+        mode.keyboardInput(shortcutModifierPressed = false)
         assertEquals(false, mode.shouldHandlePlaybackShortcut(textInputFocused = false))
     }
 

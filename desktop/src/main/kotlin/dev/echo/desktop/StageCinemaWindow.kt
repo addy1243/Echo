@@ -71,7 +71,7 @@ internal fun StageCinemaWindow(
         value = loadDesktopArtwork(track?.artworkUri)
     }
     val presentationError = videoError ?: surfaceError.takeIf { attemptedOccurrence == videoOccurrence }
-    val showVideo = active && videoMode && playing && !videoLoading && presentationError == null &&
+    val showVideo = active && videoMode && !videoLoading && presentationError == null &&
         readyOccurrence != null && readyOccurrence == videoOccurrence
 
     LaunchedEffect(Unit) {

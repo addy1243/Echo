@@ -23,6 +23,13 @@ class DesktopKeyboardShortcutsTest {
         assertNull(desktopShortcutAction(Key.DirectionLeft, false, false, false))
     }
 
+    @Test fun focusedTextInputsKeepCtrlArrowEditingInsteadOfPlayerShortcuts() {
+        val action = desktopShortcutAction(Key.DirectionLeft, true, false, false)
+        assertEquals(DesktopShortcutAction.PREVIOUS, action)
+        assertEquals(false, desktopShouldHandleShortcut(action, textInputFocused = true))
+        assertEquals(true, desktopShouldHandleShortcut(action, textInputFocused = false))
+    }
+
     @Test fun heldSpaceOnlyTogglesOnceUntilKeyUp() {
         val guard = SpaceShortcutRepeatGuard()
         assertEquals(true, guard.press())
