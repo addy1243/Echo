@@ -1182,10 +1182,13 @@ class DesktopPlayback internal constructor(
         return relay
     }
 
-    private fun playbackFactory(): MediaPlayerFactory = factory ?: (
+    private fun playbackFactory(): MediaPlayerFactory = factory ?: run {
+        DesktopVlcRuntime.prepare()
+        (
         if (stageVideoEnabled) MediaPlayerFactory("--quiet", "--no-media-library", "--no-metadata-network-access", "--no-osd", "--no-snapshot-preview")
         else MediaPlayerFactory("--no-video", "--quiet", "--no-media-library", "--no-metadata-network-access")
-    ).also { factory = it }
+        ).also { factory = it }
+    }
 
     private fun nativePlayer(ticket: Long): MediaPlayer {
         player?.let { return it }
@@ -1740,10 +1743,13 @@ class DesktopPlayback internal constructor(
                         cachedLease?.close(); cachedLease = null; currentAudioUri = null
                     }
                     val message =
-                    if (error is UnsatisfiedLinkError || error is NoClassDefFoundError) "Install 64-bit VLC 3, then restart Echo to enable playback."
+                    if (error is UnsatisfiedLinkError || error is NoClassDefFoundError) {
+                        if (System.getProperty("compose.application.resources.dir") != null) "Echo could not load its playback components. Reinstall Echo and try again."
+                        else "Install 64-bit VLC 3, then restart Echo to enable playback."
+                    }
                     else if (offline?.state?.value?.offlineOnly == true) "Offline mode is enabled. Choose downloaded music or a local file."
                     else if (error is dev.echo.data.provider.YouTubeRequestException) error.message
-                    else "Could not start audio. Check that VLC 3 is installed and the recording is available."
+                    else "Could not start audio. Check that the recording is available and try again."
                     val retrying = isTransientYouTubeFailure(error) && schedulePlaybackRetry(ticket, source?.terminalResponseCode)
                     if (!retrying) record("ERROR") else stopCounting()
                     update { it.copy(playing = false, loading = false, error = message) }

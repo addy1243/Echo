@@ -77,7 +77,7 @@ Updated 2026-11-09. This is the durable requirements page for all agents. Curren
 - Manual offline audio and automatic frequent-song caching remain separate opt-in paths, budgets, and lifecycle policies. Verify byte count/integrity, support cancellation/retry, keep files private, and never include audio or signed URLs in metadata backups.
 - App update and song download transfers remain separate non-exported Android foreground services with progress/cancellation handling. Do not promise force-stop/reboot resume or silent install.
 - Keep navigation, saveable queue occurrence keys, accessibility actions, and stale-action protection. In the Windows compact dock, show the right-side overlapping player-card deck only when another independent target exists; keep device selection and group controls in the full player instead of adding a permanent device rail.
-- Desktop needs installed 64-bit VLC 3. Do not package or silently install it.
+- Windows should bundle a private 64-bit VLC 3 runtime so playback does not require a separate VLC installation. The candidate packaging and native playback require Windows verification; release requires matching source and notices for VLC and its bundled dependencies. Do not silently install a system-wide VLC.
 
 ## Current limits and release-completion truth
 
