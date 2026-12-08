@@ -34,7 +34,11 @@ jobs:
         shell: pwsh
         run: |
           .\gradlew.bat :desktop:test --no-daemon
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) {
+            $result = Get-ChildItem desktop/build/test-results/test/TEST-*DesktopAudioSourceLocalCacheTest*.xml -ErrorAction SilentlyContinue
+            if ($result) { Get-Content $result.FullName }
+            exit 1
+          }
       - name: Build candidate MSI
         shell: pwsh
         run: |
