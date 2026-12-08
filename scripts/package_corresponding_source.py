@@ -65,8 +65,8 @@ def git(*args):
 
 def checked_archive(path, expected_hash, required_suffixes=()):
     content = path.read_bytes()
-    if path.name.endswith(".tar.gz"):
-        with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as check:
+    if path.name.endswith((".tar.gz", ".tar.xz")):
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:*") as check:
             names = [entry.name for entry in check.getmembers() if entry.isfile()]
             if not names:
                 raise ValueError(f"Empty source archive: {path.name}")
@@ -220,6 +220,21 @@ def self_test():
             pass
         else:
             raise AssertionError("Accepted placeholder source for runtime code")
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "source.tar.xz"
+        payload = b"int main(void) { return 0; }\n"
+        with tarfile.open(source, "w:xz") as archive:
+            entry = tarfile.TarInfo("src/main.c")
+            entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        assert checked_archive(source, digest, (".c",)) == digest
+        try:
+            checked_archive(source, "0" * 64)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted a source archive with a mismatched checksum")
     for name in ("../source.zip", "nested/source.zip", "nested\\source.zip", ""):
         try:
             source_name(name)

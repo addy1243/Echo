@@ -51,14 +51,14 @@ jobs:
           if ($dll.Count -ne 1 -or $core.Count -ne 1) { throw 'Application image is missing its private VLC DLLs.' }
           $plugins = @(Get-ChildItem -Path $image -Directory -Filter plugins -Recurse | Where-Object { $_.Parent.FullName -eq $dll[0].Directory.FullName })
           if ($dll.Count -ne 1 -or $core.Count -ne 1 -or $plugins.Count -ne 1) { throw 'Application image is missing its private VLC runtime.' }
-          $msi = Get-Item 'desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi'
+          $msi = Get-Item 'desktop/build/compose/binaries/main/msi/EchoMusic-0.2.12.msi'
           (Get-FileHash $msi.FullName -Algorithm SHA256).Hash | Set-Content -Path 'desktop/build/compose/binaries/main/msi/SHA256.txt' -Encoding ascii
       - name: Upload unpublished candidate
         uses: actions/upload-artifact@v4
         with:
           name: Echo-Windows-VLC-candidate
           path: |
-            desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi
+            desktop/build/compose/binaries/main/msi/EchoMusic-0.2.12.msi
             desktop/build/compose/binaries/main/msi/SHA256.txt
           if-no-files-found: error
           retention-days: 7

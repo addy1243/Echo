@@ -75,5 +75,12 @@
     "url": "https://chromium.googlesource.com/chromium/src/third_party/zlib/+archive/646b7f569718921d7d4b5b8e22572ff6c76f2596.tar.gz",
     "sha256": "1271768f40126ae3f89025a0d3ecde19c8ae08f2feb555418363dd7d4cfb5dde",
     "bytes": 587303
+  },
+  {
+    "coordinate": "org.videolan:vlc:3.0.24",
+    "file": "vlc-3.0.24.tar.xz",
+    "url": "https://download.videolan.org/pub/videolan/vlc/3.0.24/vlc-3.0.24.tar.xz",
+    "sha256": "e7cab503d1d7d5849b89d2cf0e1ee60d0ef6d012407791b644b9cfc0cc225fdf",
+    "bytes": 27620304
   }
 ]
