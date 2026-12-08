@@ -7,7 +7,7 @@ Keep the three most recent completed work sessions only. Add a concise entry aft
 - Owner requested a private VLC runtime in the Windows installer. Packaging and runtime discovery are being prepared on `fix/windows-bundled-vlc`; prior releases remain unchanged.
 - **Executed evidence:** Owner installed OpenJDK 21 and ran `:desktop:test` on Linux: compilation succeeded; 240 tests ran, with 2 failures and 4 skipped. Both failures stemmed from the Windows Crypt32 library being unavailable on Linux. `git diff --check` passed. The sandboxed Gradle run could not create a network socket.
 - **Remaining limits:** No Windows MSI build, native playback or upgrade acceptance has passed. VideoLAN SHA-256 matches the pinned VLC binary, and the official VLC source archive is recorded; matching Windows plugin/dependency sources and notices still need verification before distribution. The owner reports playback works after installing the 0.2.11 candidate.
-- **Next improvement:** Complete source/notice review, verify the 0.2.12 upgrade and data preservation, and keep future Stage installers separate from production.
+- **Next improvement:** Complete source/notice review, verify installation and data preservation, and keep future Stage installers separate from production.
 
 ## 2026-11-29 — Published Stage tracker correction
 
