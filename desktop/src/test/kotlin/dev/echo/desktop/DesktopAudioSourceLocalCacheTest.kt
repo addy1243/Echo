@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
@@ -72,6 +73,8 @@ class DesktopAudioSourceLocalCacheTest {
             assertTrue(pin.file.exists())
             get("bytes=3-").use { assertArrayEquals(byteArrayOf(9), it.body!!.bytes()) }
             relay.close()
+            // The client can receive the final bytes before the relay finishes closing its file handle.
+            withTimeout(3_000) { while (pin.file.exists()) delay(10) }
             assertFalse(pin.file.exists())
             assertFalse(relay.isFullyLocal)
             val released = AtomicInteger()
