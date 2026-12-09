@@ -227,7 +227,7 @@ fun EchoApp(vm: EchoViewModel, showTutorial: Boolean = true) {
         UpdatePrompt(vm)
         val showBrowseChrome = route !in listOf("player", "stage-standby")
         val showDock = showBrowseChrome && (vm.current != null || selectedPlaybackTargetId != null ||
-            connectedV2.group != null || (connectedPlaybackEnabled || BuildConfig.STAGING) && connected.devices.isNotEmpty())
+            connectedV2.group != null || connectedPlaybackEnabled || BuildConfig.STAGING && connected.devices.isNotEmpty())
         val showAdmin = BuildConfig.STAGING && showBrowseChrome
         var dockHeightPx by remember(showDock) { mutableIntStateOf(0) }
         val dockClearance = with(LocalDensity.current) { dockHeightPx.toDp() }
