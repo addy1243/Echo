@@ -30,6 +30,9 @@ jobs:
             throw 'WiX 3 candle.exe and light.exe are required for jpackage.'
           }
           $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Provision prior published desktop client
+        shell: pwsh
+        run: ./scripts/provision_desktop_oauth.ps1 -Mode Provision
       - name: Build separate Stage installer
         shell: pwsh
         run: |
@@ -38,7 +41,7 @@ jobs:
       - name: Verify Stage identity, location, entry point and VLC
         shell: powershell
         run: |
-          $msi = (Resolve-Path 'desktop/build/compose/binaries/main/msi/EchoMusicStage-0.2.11.msi').Path
+          $msi = (Resolve-Path 'desktop/build/compose/binaries/main/msi/EchoMusicStageLive-0.2.11.msi').Path
           $installer = New-Object -ComObject WindowsInstaller.Installer
           $database = $installer.OpenDatabase($msi, 0)
           function Property([string]$name) {
@@ -56,8 +59,8 @@ jobs:
           $upgrade = Property 'UpgradeCode'
           $template = $database.SummaryInformation(0).Property(7)
           if ([string]::IsNullOrWhiteSpace($template)) { throw 'Missing MSI architecture template.' }
-          if ($product -ne 'EchoMusicStage' -or $version -ne '0.2.11' -or
-              $upgrade.Trim('{}') -ne '9CC9CE4B-C3A1-4814-942A-436AFCDD06B1' -or
+          if ($product -ne 'EchoMusicStageLive' -or $version -ne '0.2.11' -or
+              $upgrade.Trim('{}') -ne '7AA1A882-8A82-4D8F-A22C-D1F8BBF21ABA' -or
               $template.Split(';')[0] -ne 'x64') {
             throw 'Stage MSI identity or architecture is incorrect.'
           }
@@ -65,8 +68,9 @@ jobs:
           $view.Execute()
           $directories = @()
           while ($record = $view.Fetch()) { $directories += $record.StringData(1) }
-          if (-not ($directories | Where-Object { $_ -match 'EchoMusicStageDesktop' })) { throw 'Stage installation directory not found in MSI.' }
-          $image = 'desktop/build/compose/binaries/main/app/EchoMusicStage'
+          if (-not ($directories | Where-Object { $_ -match 'EchoMusicStageLiveDesktop' })) { throw 'Stage installation directory not found in MSI.' }
+          $image = 'desktop/build/compose/binaries/main/app/EchoMusicStageLive'
+          ./scripts/provision_desktop_oauth.ps1 -Mode VerifyImage -ImagePath $image
           $launcher = Get-ChildItem -Path $image -Filter '*.cfg' -File -Recurse | Select-Object -First 1
           if (-not $launcher -or -not (Select-String -Path $launcher.FullName -SimpleMatch 'dev.echo.desktop.StageInstaller' -Quiet)) { throw 'Stage launcher entry point missing.' }
           $dll = @(Get-ChildItem -Path $image -Filter libvlc.dll -File -Recurse)
@@ -77,9 +81,9 @@ jobs:
       - name: Upload unpublished Stage candidate
         uses: actions/upload-artifact@v4
         with:
-          name: Echo-Windows-Stage-candidate
+          name: Echo-Windows-LiveStage-candidate
           path: |
-            desktop/build/compose/binaries/main/msi/EchoMusicStage-0.2.11.msi
+            desktop/build/compose/binaries/main/msi/EchoMusicStageLive-0.2.11.msi
             desktop/build/compose/binaries/main/msi/SHA256-Stage.txt
           if-no-files-found: error
           retention-days: 7
