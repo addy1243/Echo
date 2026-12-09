@@ -126,10 +126,10 @@ sourceSets.main {
 
 tasks.register<JavaExec>("runStage") {
     group = "application"
-    description = "Run the isolated Windows Stage preview with silent demo players."
-    dependsOn(tasks.testClasses)
-    classpath = sourceSets.test.get().runtimeClasspath
-    mainClass.set("dev.echo.desktop.StagePreviewKt")
+    description = "Run the isolated Windows Stage app with production playback and connected devices."
+    dependsOn(tasks.classes)
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("dev.echo.desktop.StageInstaller")
     jvmArgs("--add-modules=jdk.httpserver")
 }
 
@@ -146,12 +146,12 @@ compose.desktop {
         nativeDistributions {
             appResourcesRootDir.set(vlcResources)
             targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
-            packageName = if (stageInstaller) "EchoMusicStage" else "EchoMusic"
+            packageName = if (stageInstaller) "EchoMusicStageLive" else "EchoMusic"
             packageVersion = "0.2.11"
             windows {
                 iconFile.set(project.file("resources/echo.ico"))
-                installationPath = if (stageInstaller) "EchoMusicStageDesktop" else "EchoMusicDesktop"
-                upgradeUuid = if (stageInstaller) "9cc9ce4b-c3a1-4814-942a-436afcdd06b1" else "a810ba6c-3581-4e29-a09d-f344ca0230ad"
+                installationPath = if (stageInstaller) "EchoMusicStageLiveDesktop" else "EchoMusicDesktop"
+                upgradeUuid = if (stageInstaller) "7aa1a882-8a82-4d8f-a22c-d1f8bbf21aba" else "a810ba6c-3581-4e29-a09d-f344ca0230ad"
                 menu = true
                 shortcut = true
                 perUserInstall = true
