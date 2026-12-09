@@ -2,6 +2,12 @@
 
 Keep the three most recent completed work sessions only. Add a concise entry after a session is complete, including its date, what changed, executed evidence, and the next improvement. Do not copy proposed or failed checks as if they passed.
 
+## 2026-12-09 — Owner-authorized phone Stage install
+
+- The owner explicitly requested pairing and installing Stage on their physical Android phone. The ordinary Stage APK was rejected because the existing Stage installation has a different signer; no app was uninstalled and no data cleared. Built a separately named `dev.echo.music.stagepreview` using the isolated test-only key and a unique callback scheme; Android reported a successful install and both existing Echo packages remained installed. This permission was limited to the requested install; other physical-device testing still requires owner direction.
+- **Executed evidence:** The preview APK build, package metadata, signature and alignment checks passed; SHA-256 `8b228ebac8ba6ab749c2d51a716232978790c9f9233b0f6ba6b76d5b95a27394`. Installation succeeded; no real-device playback or discovery acceptance was performed. Stage simulates peers and disables live Firebase; the one-off preview's unique redirect is not handled by the existing Spotify callback code, so Spotify OAuth is unavailable. Do not use its test key for production.
+- **Next improvement:** Obtain explicit direction for isolated real-account test builds, investigate live presence without touching existing user data, and resolve the production signing migration and VLC source/notices before release.
+
 ## 2026-12-09 — Separate Stage candidates and lost signing key
 
 - Owner reports the original Android signing key was lost during transfer. Android Stage uses a separate package and test-only key; this key cannot update production or replace the original. Keep production installed and preserve data. A separate-install migration would require owner agreement and verification; the library backup covers metadata, not settings, credentials or downloaded audio.
@@ -15,10 +21,3 @@ Keep the three most recent completed work sessions only. Add a concise entry aft
 - The official VLC 3.0.24 ZIP matches the pinned hash and contains 360 plugin DLLs and two JARs, all recorded in a binary hash inventory. A local default-configuration contrib source-support archive and manifest exist, but are not proof of the official binary's exact build inputs or complete notices. FFmpeg's upstream recipe uses static dependencies absent from the current source manifest. A narrow candidate-specific guard blocks the source packager until the review is complete; it is not a general completeness check. Do not distribute this candidate until the plugin/dependency source and notice review is complete.
 - The owner reports playback worked on the initial Windows candidate; the latest Windows candidate passed its build, tests, MSI identity, staged runtime and prior OAuth configuration checks. Fresh-profile sign-in, interactive upgrade, installed restart and user-data preservation are not established. A new Android build requires the original signing key; no original keystore was found in the supplied backup folders or accessible home directory. Gradle created a separate debug-only emulator test key, which was moved out of the default signing location and must never sign a release. No release was published.
 - **Next improvement:** Reproduce startup with account/session and UI state, establish its cause, implement and independently review the fix, run Android/Windows checks, finish VLC source/notices, and prepare both artifacts from reviewed source.
-
-## 2026-12-08 — Private Windows VLC candidate
-
-- Owner requested a private VLC runtime in the Windows installer. Packaging and runtime discovery are being prepared on `fix/windows-bundled-vlc`; prior releases remain unchanged.
-- **Executed evidence:** Owner installed OpenJDK 21 and ran `:desktop:test` on Linux: compilation succeeded; 240 tests ran, with 2 failures and 4 skipped. Both failures stemmed from the Windows Crypt32 library being unavailable on Linux. `git diff --check` passed. The sandboxed Gradle run could not create a network socket.
-- **Remaining limits at that session:** No Windows MSI build, native playback or upgrade acceptance had passed. VideoLAN SHA-256 matches the pinned VLC binary, and the official VLC source archive is recorded; matching Windows plugin/dependency sources and notices still need verification before distribution. The owner reports playback works after installing the 0.2.11 candidate.
-- **Next improvement:** Complete source/notice review, verify installation and data preservation, and keep future Stage installers separate from production.
