@@ -133,20 +133,25 @@ tasks.register<JavaExec>("runStage") {
     jvmArgs("--add-modules=jdk.httpserver")
 }
 
+val stageInstaller = providers.gradleProperty("echoStageInstaller").orNull?.let {
+    require(it == "true" || it == "false") { "echoStageInstaller must be true or false" }
+    it == "true"
+} ?: false
+
 compose.desktop {
     application {
-        mainClass = "dev.echo.desktop.MainKt"
+        mainClass = if (stageInstaller) "dev.echo.desktop.StageInstaller" else "dev.echo.desktop.MainKt"
         providers.gradleProperty("desktopJavaHome").orNull?.let { javaHome = it }
         jvmArgs += listOf("--add-modules=jdk.httpserver")
         nativeDistributions {
             appResourcesRootDir.set(vlcResources)
             targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
-            packageName = "EchoMusic"
+            packageName = if (stageInstaller) "EchoMusicStage" else "EchoMusic"
             packageVersion = "0.2.11"
             windows {
                 iconFile.set(project.file("resources/echo.ico"))
-                installationPath = "EchoMusicDesktop"
-                upgradeUuid = "a810ba6c-3581-4e29-a09d-f344ca0230ad"
+                installationPath = if (stageInstaller) "EchoMusicStageDesktop" else "EchoMusicDesktop"
+                upgradeUuid = if (stageInstaller) "9cc9ce4b-c3a1-4814-942a-436afcdd06b1" else "a810ba6c-3581-4e29-a09d-f344ca0230ad"
                 menu = true
                 shortcut = true
                 perUserInstall = true

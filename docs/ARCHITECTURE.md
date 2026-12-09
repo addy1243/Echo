@@ -98,3 +98,5 @@ Android exposes a user-selected DreamService independently of foreground Standby
 Windows playlist rows and Auto match share recording eligibility for unresolved Spotify and pathless local imports; explicit matching keeps snapshot validation and duplicate occurrences.
 
 Android Settings groups its existing controls into expandable sections; appearance opens by default. Section state is presentation-only and does not change stored preferences or Standby behavior.
+
+The optional Windows Stage installer selects a dedicated Stage entry point and distinct MSI product, upgrade and install identities. It uses the separate Stage data directory and simulated devices. Production packaging retains its original entry point and identity. Windows side-by-side installation and Stage real-device acceptance remain unverified. Android Stage uses a distinct package and simulated peers, with live account and discovery disabled.

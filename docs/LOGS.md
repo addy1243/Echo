@@ -2,6 +2,12 @@
 
 Keep the three most recent completed work sessions only. Add a concise entry after a session is complete, including its date, what changed, executed evidence, and the next improvement. Do not copy proposed or failed checks as if they passed.
 
+## 2026-12-09 — Separate Stage candidates and lost signing key
+
+- Owner reports the original Android signing key was lost during transfer. Android Stage uses a separate package and test-only key; this key cannot update production or replace the original. Keep production installed and preserve data. A separate-install migration would require owner agreement and verification; the library backup covers metadata, not settings, credentials or downloaded audio.
+- **Executed evidence:** Android Stage APK built and package, signature and alignment checked; 46 Stage unit tests passed. It installed and launched on a dedicated emulator; a system non-response dialog under concurrent build load limits that observation to a launch smoke check. The APK uses simulated devices and does not test live account, discovery or phone-to-Windows presence. The Windows Stage installer configuration uses a separate launcher, product, UpgradeCode, install path and data directory; independent review found no production-isolation defect, and the focused Linux Stage data-directory isolation test passed. Windows MSI build and interactive side-by-side acceptance remain pending.
+- **Next improvement:** Verify the Windows Stage artifact and installation without touching production, decide whether a separate real-account test build is wanted, diagnose live idle presence, recover or agree a production signing migration, and complete VLC source/notice review before distribution.
+
 ## 2026-12-09 — Connected startup investigation and release gates
 
 - Traced Android and Windows account, service, discovery and player UI paths. Both source paths attempt presence before playback; Android exposes a signed-in top-bar entry, publishes an empty-player snapshot, and requires an existing linked Firebase session. Windows starts presence from account state and retains its player bar. The owner clarified that the bottom player/device card is absent until a song starts and Windows does not see the phone beforehand after 15–60 seconds. Android hid the idle card without a song or discovered row; the candidate now shows it for signed-in connected playback. The separate reported presence failure has not been reproduced or explained. Move and Together require a local queue by design.
@@ -16,10 +22,3 @@ Keep the three most recent completed work sessions only. Add a concise entry aft
 - **Executed evidence:** Owner installed OpenJDK 21 and ran `:desktop:test` on Linux: compilation succeeded; 240 tests ran, with 2 failures and 4 skipped. Both failures stemmed from the Windows Crypt32 library being unavailable on Linux. `git diff --check` passed. The sandboxed Gradle run could not create a network socket.
 - **Remaining limits at that session:** No Windows MSI build, native playback or upgrade acceptance had passed. VideoLAN SHA-256 matches the pinned VLC binary, and the official VLC source archive is recorded; matching Windows plugin/dependency sources and notices still need verification before distribution. The owner reports playback works after installing the 0.2.11 candidate.
 - **Next improvement:** Complete source/notice review, verify installation and data preservation, and keep future Stage installers separate from production.
-
-## 2026-11-29 — Published Stage tracker correction
-
-- Published v0.2.9.1 from 1497ca9: Windows 0.2.10 hides the diagnostic cache tracker outside Stage while preserving production caching and Settings. Android remains 0.2.9/code20.
-- **Executed evidence:** Full desktop tests passed for the visibility fix; the focused regression passed after extraction and independent review. The owner confirmed the panel was absent in production preview, including fullscreen. MSI identity, source CRC/commit, public asset digests and updater discovery/download/cancellation passed. The installer returned 0 and the installed executable reports 0.2.10; DPAPI credential hash matched.
-- **Remaining limits:** The owner reported quitting the old process, restarting from Start, and that Echo works. A new installed 0.2.10 process and production video without the tracker were observed. The library hash changed while active playback continued, so exact byte-for-byte preservation is not established. Stage visual acceptance was not repeated.
-- **Next improvement:** Investigate any persistent cache preparation failures without logging private media data; verify library preservation if a non-mutating comparison becomes available.
