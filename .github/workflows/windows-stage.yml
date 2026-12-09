@@ -36,21 +36,29 @@ jobs:
           .\gradlew.bat :desktop:createDistributable :desktop:packageMsi -PechoStageInstaller=true "-PdesktopJavaHome=$env:JAVA_HOME" --no-daemon
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Stage identity, location, entry point and VLC
-        shell: pwsh
+        shell: powershell
         run: |
           $msi = (Resolve-Path 'desktop/build/compose/binaries/main/msi/EchoMusicStage-0.2.11.msi').Path
           $installer = New-Object -ComObject WindowsInstaller.Installer
           $database = $installer.OpenDatabase($msi, 0)
           function Property([string]$name) {
             $view = $database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='$name'")
-            $view.Execute()
+            [void]$view.Execute()
             $record = $view.Fetch()
             if ($null -eq $record) { throw "Missing MSI property: $name" }
-            return $record.StringData(1)
+            $value = $record.StringData(1)
+            [void]$view.Close()
+            if ([string]::IsNullOrWhiteSpace($value)) { throw "Empty MSI property: $name" }
+            return $value
           }
-          if ((Property 'ProductName') -ne 'EchoMusicStage' -or (Property 'ProductVersion') -ne '0.2.11' -or
-              (Property 'UpgradeCode').Trim('{}') -ne '9CC9CE4B-C3A1-4814-942A-436AFCDD06B1' -or
-              $database.SummaryInformation(0).Property(7).Split(';')[0] -ne 'x64') {
+          $product = Property 'ProductName'
+          $version = Property 'ProductVersion'
+          $upgrade = Property 'UpgradeCode'
+          $template = $database.SummaryInformation(0).Property(7)
+          if ([string]::IsNullOrWhiteSpace($template)) { throw 'Missing MSI architecture template.' }
+          if ($product -ne 'EchoMusicStage' -or $version -ne '0.2.11' -or
+              $upgrade.Trim('{}') -ne '9CC9CE4B-C3A1-4814-942A-436AFCDD06B1' -or
+              $template.Split(';')[0] -ne 'x64') {
             throw 'Stage MSI identity or architecture is incorrect.'
           }
           $view = $database.OpenView('SELECT `DefaultDir` FROM `Directory`')
