@@ -11,8 +11,8 @@ Fast-start rule: **read [docs/NEXT_SESSION_HANDOFF.md](docs/NEXT_SESSION_HANDOFF
 - **Data & Identity Safety:** Never uninstall Echo, clear app data, reset user libraries, weaken checksum/signature/identity/TLS/installer checks, or log/commit tokens, OAuth JSON, signing keys, resolved audio URLs, or private paths. Whenever any signing key, credential, or other sensitive secret is created, store it in GitHub repository secrets (never in Git, docs, or logs).
 - **Queue & Sync Contracts:** Keep `Track` ID separate from queue occurrence ID; preserve duplicates, traversal order, stale-revision guards, paused recovery, and Firestore merge contracts.
 - **Release & Device Boundaries:**
-  - Published baseline: Android `0.2.9/code20` (`dev.echo.music`), Windows `0.2.10` (`v0.2.9.1`). Prior tags/assets are immutable; never publish or modify production Firebase rules without explicit owner authorization.
-  - Android migration target: `0.2.11/code21` (`dev.echo.music.v2`) signed with the dedicated release keystore (secrets `ECHO_RELEASE_KEYSTORE_BASE64`, `ECHO_RELEASE_KEY_ALIAS`, `ECHO_RELEASE_STORE_PASSWORD`, `ECHO_RELEASE_KEY_PASSWORD` in GitHub repository secrets).
+  - Published baseline: Android `0.2.11/code21` (`dev.echo.music.v2`, `v0.2.11`, alongside legacy `0.2.9/code20` `dev.echo.music`), Windows `0.2.10` (`v0.2.9.1`, mirrored in `v0.2.11`). Prior tags/assets are immutable; never publish or modify production Firebase rules without explicit owner authorization.
+  - Android release keystore (`dev.echo.music.v2`): secrets `ECHO_RELEASE_KEYSTORE_BASE64`, `ECHO_RELEASE_KEY_ALIAS`, `ECHO_RELEASE_STORE_PASSWORD`, `ECHO_RELEASE_KEY_PASSWORD` in GitHub repository secrets.
   - Android tests default to **emulator-only** (`echo-isolated-test`); access a physical phone only on explicit owner instruction.
   - Windows MSI installation is interactive and per-user (`%LOCALAPPDATA%\EchoMusicDesktop` separate from data in `%LOCALAPPDATA%\EchoMusic`). Follow [SKILL.md](.agents/skills/echo-windows-shipping/SKILL.md) before any release/packaging change.
   - Distinguish implemented vs unit-tested vs emulator vs native-Windows vs published in every report.

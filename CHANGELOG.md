@@ -1,9 +1,12 @@
 # Release history
 
-## Unreleased — draft PR #3
+## Unreleased — draft PR #3 (Windows 0.2.11 / VLC 3.0.24)
 
-- Prepare a private Windows VLC runtime and fix Android idle connected-playback startup by exposing the idle card and exchanging/refreshing the Firebase Auth session on Google sign-in without uploading library data. Post-fix pre-sync live presence, VLC plugin/dependency corresponding source and notices, Windows installer acceptance and the combined release remain incomplete.
-- Prepare separately installed Live Stage apps using production account, discovery and playback paths, with isolated local data and disabled production updaters. Android Live Stage OAuth/Firebase registration is complete and live Google sign-in succeeded on Windows and Android Live Stage; paired-device acceptance remains unverified.
+- Prepare a private Windows 64-bit VLC 3.0.24 runtime and Live Stage apps (`EchoMusicStageLive` / `dev.echo.music.livestage`). VLC plugin/dependency corresponding source and notices (`licenses/desktop-runtime/vlc-3.0.24-windows-plugins.json`) and Windows interactive installer acceptance remain open.
+
+## 0.2.11 / Android code21 (`dev.echo.music.v2`) — published
+
+- Separate-install Android release migration (`dev.echo.music.v2`, signed with Echo's dedicated release key) fixing idle connected-playback startup and Firebase Auth session resolution without uploading library data before consent; mirrors Windows `0.2.10` (`EchoMusic-Windows-x64-0.2.10.msi`) from `v0.2.9.1`. See [release record](docs/releases/0.2.11.md).
 
 ## 0.2.9.1 — published
 

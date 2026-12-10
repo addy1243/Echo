@@ -4,9 +4,9 @@ Updated 2026-12-10. Search by `###` heading rather than reading the whole file. 
 
 ## Current release & active work
 
-- **Published baseline:** Windows `0.2.10` ([v0.2.9.1](releases/0.2.9.1.md), `1497ca936e828a75b4eaeb6f53166b31b2b1d41c`), Android `0.2.9/code20` (`dev.echo.music`, [v0.2.9](releases/0.2.9.md)). Prior tags/assets are immutable.
-- **Draft PR #3 target (unpublished):** Android `0.2.11/code21` (`dev.echo.music.v2` separate-install signing migration + idle-device startup fix without uploading library data); Windows `0.2.11` with private 64-bit VLC 3.0.24 runtime.
-- **Release gates open:** Post-fix pre-sync paired presence, commit reviewed tree + Android-only `scripts/package_corresponding_source.py` + signed `EchoMusic-21.apk` verification/release approval (`dev.echo.music.v2` `SHA-1` `6A:56:73:...` is registered in `echo-85da4` and release keystore secrets are in GitHub Secrets), VLC 3.0.24 plugin/dependency corresponding source & notices (deferred until after Android release), and Windows interactive MSI install/upgrade/data preservation + fresh-profile sign-in.
+- **Published baseline:** Android `0.2.11/code21` (`dev.echo.music.v2`, [v0.2.11](releases/0.2.11.md), `85b68af572170e76188cbf011c3981856828058b`, alongside legacy `0.2.9/code20` `dev.echo.music`), Windows `0.2.10` ([v0.2.9.1](releases/0.2.9.1.md), `1497ca936e828a75b4eaeb6f53166b31b2b1d41c`, also mirrored in `v0.2.11`). Prior tags/assets are immutable.
+- **Draft PR #3 target (unpublished):** Windows `0.2.11` with private 64-bit VLC 3.0.24 runtime (and `liveStage` test variants).
+- **Release gates open:** Post-fix pre-sync paired presence on `dev.echo.music.v2`, VLC 3.0.24 plugin/dependency corresponding source & notices (`licenses/desktop-runtime/vlc-3.0.24-windows-plugins.json` + `require_reviewed_native_sources`), and Windows interactive MSI install/upgrade/data preservation + fresh-profile sign-in.
 - **Mixed checkout rule:** Inspect `git status` and diff before editing; never blanket-stage, reset, commit, or publish without authorization.
 
 ## User data, identity & security
