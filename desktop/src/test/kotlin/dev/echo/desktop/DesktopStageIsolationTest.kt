@@ -33,5 +33,7 @@ class DesktopStageIsolationTest {
         assertFalse(desktopUpdatesEnabled(false, true))
         assertFalse(desktopUpdatesEnabled(true, false))
         assertTrue(desktopUpdatesEnabled(false, false))
+        assertEquals("Echo for Windows", desktopConnectedPlaybackDeviceLabel(false))
+        assertEquals("Echo Stage for Windows", desktopConnectedPlaybackDeviceLabel(true))
     }
 }
