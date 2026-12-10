@@ -375,8 +375,8 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     val stageScreensaverPreferences = remember(stagingMode, store.file) {
         StageScreensaverPreferences(desktopScreensaverPreferencesPath(store.file, stagingMode))
     }
-    val connectedPlayback: DesktopConnectedPlaybackBackend = remember(stagingMode) {
-        stageSimulator ?: DesktopConnectedPlayback(store, google, player)
+    val connectedPlayback: DesktopConnectedPlaybackBackend = remember(stagingMode, liveStage) {
+        stageSimulator ?: DesktopConnectedPlayback(store, google, player, liveStage = liveStage)
     }
     val connectedState by connectedPlayback.state.collectAsState()
     val connectedV2 by connectedPlayback.v2State.collectAsState()
