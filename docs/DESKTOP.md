@@ -1,6 +1,6 @@
 # Echo for Windows
 
-Windows **0.2.4** and Android **0.2.4/code15** are release candidates; publication and artifact checks are pending in [the release record](releases/0.2.4.md). They add public YouTube playlist-title search and public playlist-link preview/import. The previous stable release is [0.2.3](https://github.com/addy1243/Echo/releases/tag/v0.2.3), which added Move and Play together. Earlier release tags/assets remain immutable.
+The published Windows version is **0.2.10**, mirrored in [v0.2.11](releases/0.2.11.md). Windows 0.2.11 remains in development; see the [handoff](NEXT_SESSION_HANDOFF.md) for outstanding verification.
 
 ## Run or install
 
