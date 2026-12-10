@@ -17,6 +17,7 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -34,7 +35,8 @@ class FirebaseAccountSync @Inject constructor(
     private val library: LibraryRepository,
     private val accounts: GoogleAccounts,
 ) {
-    private val mutex = Mutex()
+    private val sessionMutex = Mutex()
+    private val syncMutex = Mutex()
     private val generation = AtomicLong()
     private val accountLock = Any()
     private val credentials = SecureCredentials(context, "firebase-credentials")
@@ -49,7 +51,11 @@ class FirebaseAccountSync @Inject constructor(
         }
     }
 
-    suspend fun synchronize(googleAccessToken: String, expectedAccount: String): String = mutex.withLock {
+    /** Exchanges the verified Google identity token for a Firebase Auth session without syncing library data. */
+    suspend fun connectSession(googleAccessToken: String, expectedAccount: String): FirebaseSession =
+        ensureSession(expectedAccount, googleAccessToken)
+
+    suspend fun synchronize(googleAccessToken: String, expectedAccount: String): String = syncMutex.withLock {
         withContext(Dispatchers.IO) {
             val ticket = generation.get()
             val googleSubject = accounts.subject?.takeIf { it.isNotBlank() } ?: error("Choose your Google account again before syncing")
@@ -62,19 +68,7 @@ class FirebaseAccountSync @Inject constructor(
             checkAccount()
             val config = EchoFirebaseProject.configuration()
             val cacheKey = accountKey(config.projectId, expectedAccount)
-            val auth = FirebaseAuthRest(config)
-            val cached = credentials.get(cacheKey)?.let(::readSession)?.takeIf { it.second == googleSubject }?.first
-            val session = when {
-                cached == null -> auth.signInGoogle(googleAccessToken, expectedAccount)
-                cached.expiresAt <= System.currentTimeMillis() + 60_000 -> auth.refresh(cached)
-                else -> cached
-            }
-            checkAccount()
-            check(session.email.equals(expectedAccount, true)) { "Firebase account changed; sign out and reconnect" }
-            synchronized(accountLock) {
-                checkAccount()
-                credentials.set(cacheKey, sessionJson(session, googleSubject))
-            }
+            val session = ensureSession(expectedAccount, googleAccessToken)
             val projectDir = File(root, config.projectId)
             val accountDir = File(projectDir, session.uid)
             check(accountDir.isDirectory || accountDir.mkdirs()) { "Could not prepare private sync storage" }
@@ -109,8 +103,10 @@ class FirebaseAccountSync @Inject constructor(
         }
     }
 
-    /** Uses only the already-linked account and encrypted Firebase session; never starts Google UI. */
-    suspend fun existingSession(expectedAccount: String): FirebaseSession = mutex.withLock {
+    /** Uses the already-signed-in Google account and cached/silent Firebase Auth session without syncing library data. */
+    suspend fun existingSession(expectedAccount: String): FirebaseSession = ensureSession(expectedAccount)
+
+    private suspend fun ensureSession(expectedAccount: String, googleAccessToken: String? = null): FirebaseSession = sessionMutex.withLock {
         withContext(Dispatchers.IO) {
             val ticket = generation.get()
             val subject = accounts.subject?.takeIf { it.isNotBlank() }
@@ -118,16 +114,20 @@ class FirebaseAccountSync @Inject constructor(
             check(accounts.email.value.equals(expectedAccount, true)) { "Google account changed; reconnect playback" }
             val config = EchoFirebaseProject.configuration()
             val key = accountKey(config.projectId, expectedAccount)
-            val (cached, cachedSubject) = credentials.get(key)?.let(::readSession)
-                ?: error("Connect Firebase once in Profile before using connected playback")
-            require(cachedSubject == subject && cached.email.equals(expectedAccount, true)) {
-                "Firebase session does not match the current Google account; reconnect Firebase"
-            }
-            val session = if (cached.expiresAt <= System.currentTimeMillis() + 60_000)
-                FirebaseAuthRest(config).refresh(cached) else cached
+            val auth = FirebaseAuthRest(config)
+            val cached = credentials.get(key)?.let(::readSession)?.takeIf { it.second == subject }?.first
+            val session = resolveFirebaseSession(
+                cached = cached,
+                nowMs = System.currentTimeMillis(),
+                googleAccessToken = googleAccessToken,
+                refresh = { auth.refresh(it) },
+                authorizeSilently = { accounts.authorizeIdentity() },
+                signInWithGoogle = { token -> auth.signInGoogle(token, expectedAccount) },
+            )
             check(generation.get() == ticket && accounts.email.value.equals(expectedAccount, true) && accounts.subject == subject) {
                 "Account changed; connected playback stopped"
             }
+            check(session.email.equals(expectedAccount, true)) { "Firebase account changed; sign out and reconnect" }
             if (session !== cached) synchronized(accountLock) {
                 check(generation.get() == ticket && accounts.email.value.equals(expectedAccount, true) && accounts.subject == subject) {
                     "Account changed; connected playback stopped"
@@ -169,4 +169,40 @@ private fun writeFirebaseFile(file: File, value: String) {
     val stream = atomic.startWrite()
     try { stream.write(value.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
     catch (error: Exception) { atomic.failWrite(stream); throw error }
+}
+
+/** Resolves a cached, refreshed, or silently exchanged Firebase session without discarding cancellation. */
+internal suspend fun resolveFirebaseSession(
+    cached: FirebaseSession?,
+    nowMs: Long,
+    googleAccessToken: String?,
+    refresh: suspend (FirebaseSession) -> FirebaseSession,
+    authorizeSilently: suspend () -> GoogleAuthorization,
+    signInWithGoogle: suspend (String) -> FirebaseSession,
+): FirebaseSession {
+    if (cached != null) {
+        if (cached.expiresAt > nowMs + 60_000) return cached
+        return try {
+            refresh(cached)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (googleAccessToken == null) throw error
+            signInWithGoogle(googleAccessToken)
+        }
+    }
+    val token = googleAccessToken ?: run {
+        val authorization = try {
+            authorizeSilently()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error("Connect Firebase once in Profile before using connected playback")
+        }
+        check(authorization.resolution == null && !authorization.accessToken.isNullOrBlank()) {
+            "Connect Firebase once in Profile before using connected playback"
+        }
+        authorization.accessToken
+    }
+    return signInWithGoogle(token)
 }

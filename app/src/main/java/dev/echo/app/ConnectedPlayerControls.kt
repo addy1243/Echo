@@ -419,7 +419,7 @@ internal fun ConnectedPlayerControls(
                             ConnectedRemoteRow(device, selectedId == device.id, false, "connected-offline-${device.id}") {}
                         }
                     }
-                    if (state.devices.isEmpty()) Text("No other Echo players are currently visible.", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.devices.isEmpty()) Text(state.message ?: "No other Echo players are currently visible.", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

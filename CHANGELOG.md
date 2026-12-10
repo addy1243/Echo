@@ -1,5 +1,18 @@
 # Release history
 
+## Unreleased — draft PR #3
+
+- Prepare a private Windows VLC runtime and fix Android idle connected-playback startup by exposing the idle card and exchanging/refreshing the Firebase Auth session on Google sign-in without uploading library data. Post-fix pre-sync live presence, VLC plugin/dependency corresponding source and notices, Windows installer acceptance and the combined release remain incomplete.
+- Prepare separately installed Live Stage apps using production account, discovery and playback paths, with isolated local data and disabled production updaters. Android Live Stage OAuth/Firebase registration is complete and live Google sign-in succeeded on Windows and Android Live Stage; paired-device acceptance remains unverified.
+
+## 0.2.9.1 — published
+
+- Windows 0.2.10 hides the Stage cache tracker in production; Android remains 0.2.9/code20. See [release record](docs/releases/0.2.9.1.md).
+
+## 0.2.9 — published
+
+- Android 0.2.9/code20 and Windows 0.2.9; see [release record](docs/releases/0.2.9.md) for assets, changes and verification limits.
+
 ## 0.2.7.1 — published
 
 - Android 0.2.7.1/code19 and Windows 0.2.8: improve Spotify partial playlist imports, paused Android queue recovery and artwork colors, and Windows Space handling after a mouse click.
