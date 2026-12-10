@@ -1,0 +1,75 @@
+name: Android release APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21.0.12.1+1'
+      - name: Run notice and source packager self-tests
+        run: |
+          python3 scripts/generate_notices.py --self-test
+          python3 scripts/package_corresponding_source.py --self-test
+      - name: Run Android and shared unit tests
+        run: ./gradlew :core:test :data:test :playback:testDebugUnitTest :app:testDebugUnitTest --no-daemon
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ECHO_RELEASE_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ECHO_RELEASE_KEY_ALIAS }}
+          STORE_PASS: ${{ secrets.ECHO_RELEASE_STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ECHO_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64"
+          test -n "$KEY_ALIAS"
+          test -n "$STORE_PASS"
+          test -n "$KEY_PASS"
+          OUT="$RUNNER_TEMP/echo-release.jks"
+          export OUT
+          python3 -c 'import base64, os, pathlib; pathlib.Path(os.environ["OUT"]).write_bytes(base64.b64decode(os.environ["KEYSTORE_B64"]))'
+          chmod 600 "$OUT"
+      - name: Build and lint signed release APK
+        env:
+          ECHO_RELEASE_KEYSTORE: ${{ runner.temp }}/echo-release.jks
+          ECHO_RELEASE_KEY_ALIAS: ${{ secrets.ECHO_RELEASE_KEY_ALIAS }}
+          ECHO_RELEASE_STORE_PASSWORD: ${{ secrets.ECHO_RELEASE_STORE_PASSWORD }}
+          ECHO_RELEASE_KEY_PASSWORD: ${{ secrets.ECHO_RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:lintRelease :app:assembleRelease --no-daemon
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/echo-release.jks"
+      - name: Verify signed APK identity and stage artifact
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          BUILD_TOOLS=$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n1)
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/apksigner.txt
+          grep -q "Signer #1 certificate SHA-256 digest: 1084edce9f2ec86c982f256d651ad4ba305f22f0ad498a7b3eb6b5ce7b453aae" /tmp/apksigner.txt
+          BADGING=$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2" dump badging "$APK" | head -n 1)
+          echo "$BADGING"
+          echo "$BADGING" | grep -q "name='dev.echo.music.v2'"
+          VERSION_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          test -n "$VERSION_CODE"
+          mkdir -p build/ci-release
+          cp "$APK" "build/ci-release/EchoMusic-${VERSION_CODE}.apk"
+          (cd build/ci-release && sha256sum "EchoMusic-${VERSION_CODE}.apk" > SHA256-APK.txt)
+          cat build/ci-release/SHA256-APK.txt
+      - name: Upload signed release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Echo-Android-release
+          path: |
+            build/ci-release/EchoMusic-*.apk
+            build/ci-release/SHA256-APK.txt
+          if-no-files-found: error
+          retention-days: 7
