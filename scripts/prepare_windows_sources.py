@@ -24,7 +24,7 @@ def fetch(item):
             subprocess.run(['git', 'init', '--quiet', '--bare', tmp], check=True)
             subprocess.run(['git', 'fetch', '--depth=1', item['urls'][0], rev], cwd=tmp, check=True)
             with file.with_suffix('').open('wb') as output:
-                subprocess.run(['git', 'archive', '--format=tar', '--prefix='+file.name[:-7]+'/', rev],
+                subprocess.run(['git', '-c', 'core.autocrlf=false', 'archive', '--format=tar', '--prefix='+file.name[:-7]+'/', rev],
                                cwd=tmp, stdout=output, check=True)
         if digest(file.with_suffix('')) != item['tar_sha256']:
             raise ValueError('Git source mismatch '+file.name)

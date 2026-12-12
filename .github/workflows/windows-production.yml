@@ -1,0 +1,101 @@
+name: Windows production verification
+
+on:
+  push:
+    branches: [release/windows-production-0.2.11]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Verify corresponding source inputs
+        run: python -B scripts/prepare_windows_sources.py
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21.0.12.1+1'
+      - name: Locate WiX 3
+        shell: pwsh
+        run: |
+          $wixBin = Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14\bin'
+          if (-not (Test-Path (Join-Path $wixBin 'candle.exe'))) {
+            choco install wixtoolset --version=3.14.1 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path (Join-Path $wixBin 'candle.exe')) -or -not (Test-Path (Join-Path $wixBin 'light.exe'))) {
+            throw 'WiX 3 candle.exe and light.exe are required for jpackage.'
+          }
+          $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Provision prior published desktop client
+        shell: pwsh
+        run: ./scripts/provision_desktop_oauth.ps1 -Mode Provision
+      - name: Run desktop tests
+        shell: pwsh
+        run: |
+          .\gradlew.bat -I scripts/runtime-license-inputs.init.gradle -I scripts/desktop-license-inputs.init.gradle :app:writeRuntimeLicenseInputs :desktop:writeDesktopRuntimeLicenseInputs :desktop:test --no-daemon
+          if ($LASTEXITCODE -ne 0) {
+            $result = Get-ChildItem desktop/build/test-results/test/TEST-*DesktopAudioSourceLocalCacheTest*.xml -ErrorAction SilentlyContinue
+            if ($result) { Get-Content $result.FullName }
+            exit 1
+          }
+      - name: Build candidate MSI
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktop:createDistributable :desktop:packageMsi "-PdesktopJavaHome=$env:JAVA_HOME" --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify candidate MSI identity and staged VLC
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktop:msiCheck --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $image = 'desktop/build/compose/binaries/main/app/EchoMusic'
+          ./scripts/provision_desktop_oauth.ps1 -Mode VerifyImage -ImagePath $image
+          $dll = @(Get-ChildItem -Path $image -Filter libvlc.dll -File -Recurse)
+          $core = @(Get-ChildItem -Path $image -Filter libvlccore.dll -File -Recurse)
+          if ($dll.Count -ne 1 -or $core.Count -ne 1) { throw 'Application image is missing its private VLC DLLs.' }
+          $plugins = @(Get-ChildItem -Path $image -Directory -Filter plugins -Recurse | Where-Object { $_.Parent.FullName -eq $dll[0].Directory.FullName })
+          if ($dll.Count -ne 1 -or $core.Count -ne 1 -or $plugins.Count -ne 1) { throw 'Application image is missing its private VLC runtime.' }
+          $msi = Get-Item 'desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi'
+          $asset = 'EchoMusic-Windows-x64-0.2.11.msi'
+          if ($msi.Length -le 0 -or $msi.Length -gt 512MB) { throw 'Unexpected installer size' }
+          $digest = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Rename-Item -LiteralPath $msi.FullName -NewName $asset
+          "$digest  $asset" | Set-Content -Path 'desktop/build/compose/binaries/main/msi/SHA256SUMS' -Encoding ascii
+          Write-Host "Verified MSI SHA256 $digest for $asset"
+      - name: Verify packaged runtime and corresponding sources
+        shell: pwsh
+        run: |
+          $image = 'desktop/build/compose/binaries/main/app/EchoMusic'
+          $runtime = (Get-ChildItem $image -File -Filter libvlc.dll -Recurse).Directory.FullName
+          $plugins = (Get-Content licenses/desktop-runtime/vlc-3.0.24-windows-plugins.json -Raw | ConvertFrom-Json).files
+          if (@(Get-ChildItem "$runtime/plugins" -Recurse -File).Count -ne $plugins.Count) { throw "Unexpected plugin count" }
+          foreach ($item in $plugins) {
+            if ((Get-FileHash (Join-Path $runtime $item.path)).Hash -ne $item.sha256) { throw $item.path }
+          }
+          $jar = @(Get-ChildItem "$image/app" -Filter '*.jar' | Where-Object { (jar tf $_.FullName) -contains 'desktop-runtime/VLC-NOTICES.zip' })
+          if ($jar.Count -ne 1) { throw "Missing bundled VLC notices" }
+          $out = 'desktop/build/compose/binaries/main/msi'
+          $source = 'EchoMusic-source-0.2.11.1.zip'
+          python -B scripts/package_corresponding_source.py --self-test
+          if ($LASTEXITCODE) { exit 1 }
+          python -B scripts/package_corresponding_source.py --ref HEAD --desktop-runtime-inputs build/desktop-runtime-license-inputs.json --output "$out/$source"
+          if ($LASTEXITCODE) { exit 1 }
+          $digest = (Get-FileHash "$out/$source").Hash.ToLowerInvariant()
+          "$digest  $source" | Add-Content "$out/SHA256SUMS" -Encoding ascii
+      - name: Upload unpublished candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: Echo-Windows-VLC-candidate
+          path: |
+            desktop/build/compose/binaries/main/msi/EchoMusic-Windows-x64-0.2.11.msi
+            desktop/build/compose/binaries/main/msi/SHA256SUMS
+            desktop/build/compose/binaries/main/msi/EchoMusic-source-0.2.11.1.zip
+          if-no-files-found: error
+          retention-days: 7
