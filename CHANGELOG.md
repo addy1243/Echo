@@ -1,5 +1,21 @@
 # Release history
 
+## Unreleased — draft PR #3 (Windows 0.2.11 / VLC 3.0.24)
+
+- Prepare a private Windows 64-bit VLC 3.0.24 runtime and Live Stage apps (`EchoMusicStageLive` / `dev.echo.music.livestage`). VLC plugin/dependency corresponding source and notices (`licenses/desktop-runtime/vlc-3.0.24-windows-plugins.json`) and Windows interactive installer acceptance remain open.
+
+## 0.2.11 / Android code21 (`dev.echo.music.v2`) — published
+
+- Separate-install Android release migration (`dev.echo.music.v2`, signed with Echo's dedicated release key) fixing idle connected-playback startup and Firebase Auth session resolution without uploading library data before consent; mirrors Windows `0.2.10` (`EchoMusic-Windows-x64-0.2.10.msi`) from `v0.2.9.1`. See [release record](docs/releases/0.2.11.md).
+
+## 0.2.9.1 — published
+
+- Windows 0.2.10 hides the Stage cache tracker in production; Android remains 0.2.9/code20. See [release record](docs/releases/0.2.9.1.md).
+
+## 0.2.9 — published
+
+- Android 0.2.9/code20 and Windows 0.2.9; see [release record](docs/releases/0.2.9.md) for assets, changes and verification limits.
+
 ## 0.2.7.1 — published
 
 - Android 0.2.7.1/code19 and Windows 0.2.8: improve Spotify partial playlist imports, paused Android queue recovery and artwork colors, and Windows Space handling after a mouse click.

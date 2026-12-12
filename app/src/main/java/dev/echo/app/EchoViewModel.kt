@@ -167,6 +167,7 @@ class EchoViewModel @Inject constructor(
     private var driveAccount: String? = null
     private var accountJob: Job? = null
     private val connectedStopMutex = Mutex()
+    @Volatile private var connectedPlaybackStoppedByCaller = false
     internal val stage = AndroidStagePlayback()
     val connectedPlaybackEnabled = MutableStateFlow(!BuildConfig.STAGING && googleAccounts.email.value != null && firebaseConfigured)
     val connectedPlaybackState = MutableStateFlow(ConnectedPlaybackState())
@@ -187,7 +188,31 @@ class EchoViewModel @Inject constructor(
             driveAccount = null
             driveResolution = authorization.resolution
             accountStatus = "Approve Google account verification to sign in."
-        } else accountStatus = "Signed in. Enable Firebase sync to share playlists, favorites and history."
+        } else {
+            finishGoogleSignIn(googleAccounts.email.value ?: account.name, authorization.accessToken)
+        }
+    }
+
+    private suspend fun finishGoogleSignIn(email: String, accessToken: String?) {
+        connectedPlaybackStoppedByCaller = false
+        if (!firebaseConfigured) {
+            accountStatus = "Signed in. Enable Firebase sync to share playlists, favorites and history."
+            return
+        }
+        val connected = if (accessToken == null) false else try {
+            firebaseSync.connectSession(accessToken, email)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        accountStatus = if (connected) {
+            "Signed in. Devices appear live now; enable Firebase sync to share playlists, favorites and history."
+        } else {
+            "Signed in. Connected playback could not reach Firebase yet; it will retry while Echo is open."
+        }
+        viewModelScope.launch { runConnectedPlayback() }
     }
     fun signOutGoogle() = accountAction {
         pendingGoogleAccount = null; driveAccount = null; driveResolution = null; googleAccountChoice = null
@@ -228,8 +253,13 @@ class EchoViewModel @Inject constructor(
     fun setConnectedPlaybackEnabled(enabled: Boolean) {
         // Kept for older UI/instrumentation callers. Signed-in presence is automatic; false
         // remains a useful explicit stop for fixture cleanup, but is never persisted.
-        if (enabled) connectedPlaybackEnabled.value = googleAccounts.email.value != null && firebaseConfigured
-        else viewModelScope.launch { setConnectedPlaybackEnabledAndAwaitStop(false) }
+        if (enabled) {
+            connectedPlaybackStoppedByCaller = false
+            connectedPlaybackEnabled.value = googleAccounts.email.value != null && firebaseConfigured
+        } else {
+            connectedPlaybackStoppedByCaller = true
+            viewModelScope.launch { setConnectedPlaybackEnabledAndAwaitStop(false) }
+        }
     }
 
     private suspend fun setConnectedPlaybackEnabledAndAwaitStop(enabled: Boolean) = connectedStopMutex.withLock {
@@ -244,6 +274,7 @@ class EchoViewModel @Inject constructor(
     }
 
     suspend fun runConnectedPlayback() {
+        if (connectedPlaybackStoppedByCaller) return
         val email = googleAccounts.email.value?.takeIf { firebaseConfigured } ?: return
         connectedPlaybackEnabled.value = true
         if (connectedPlaybackSelectionAccount != null && connectedPlaybackSelectionAccount != email) clearConnectedPlaybackSelection()
@@ -478,7 +509,7 @@ class EchoViewModel @Inject constructor(
             check(approved) { "Google sign-in cancelled. Local data was kept." }
             val authorization = googleAccounts.signIn(signIn)
             check(authorization.resolution == null && authorization.accessToken != null) { "Google authorization was not granted. Check the Android OAuth registration and try again." }
-            accountStatus = "Signed in. Enable Firebase sync to share playlists, favorites and history."
+            finishGoogleSignIn(googleAccounts.email.value ?: signIn.name, authorization.accessToken)
             return@accountAction
         }
         val expected = driveAccount.also { driveAccount = null } ?: error("Account request expired; try again")
@@ -557,7 +588,15 @@ class EchoViewModel @Inject constructor(
             }
         }
         connection.addListener({
-            try { controller = connection.get(); controller?.addListener(listener); sync(); queueItems = queueSnapshot(controller!!) }
+            try {
+                controller = connection.get()
+                controller?.addListener(listener)
+                sync()
+                queueItems = queueSnapshot(controller!!)
+                if (!BuildConfig.STAGING && googleAccounts.email.value != null && firebaseConfigured && !connectedPlaybackStoppedByCaller) {
+                    viewModelScope.launch { runConnectedPlayback() }
+                }
+            }
             catch (e: Exception) { message = "Playback service could not connect. Reopen Echo to retry." }
         }, ContextCompat.getMainExecutor(context))
         viewModelScope.launch { while (true) { if (BuildConfig.STAGING) stage.tick(); sync(); delay(500) } }

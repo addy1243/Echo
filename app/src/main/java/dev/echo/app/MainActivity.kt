@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH") {
             model.playFromSearch(intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty())
         }
-        val scheme = if (BuildConfig.STAGING) "echomusic-stage" else "echomusic"
+        val scheme = BuildConfig.SPOTIFY_REDIRECT_SCHEME
         intent?.data?.let { if (it.scheme == scheme && it.host == "oauth" && it.path == "/spotify") model.spotifyCallback(it) }
     }
 
