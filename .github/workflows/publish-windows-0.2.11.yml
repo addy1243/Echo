@@ -1,0 +1,78 @@
+name: Publish approved Windows 0.2.11
+on:
+  push:
+    branches: [release/publish-windows-0.2.11]
+permissions: {}
+concurrency: publish-windows-0-2-11
+env:
+  TAG: v0.2.11.1
+  SOURCE_REF: 733d4ea996dc2d8695e14eb2efe2780e07d8a2f8
+  MSI: EchoMusic-Windows-x64-0.2.11.msi
+  SRC: EchoMusic-source-0.2.11.1.zip
+jobs:
+  publish:
+    if: github.repository == 'addy1243/Echo'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Authenticate the verified artifact and check its contents
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/49032065804" | jq -e --arg sha "$SOURCE_REF" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/windows-production.yml"'
+          gh api "$repo/actions/artifacts/16641592473/zip" > verified.zip
+          echo 'be056a579c9a45e17cac74ee56451256570fe3f991e416967766c3633f08fcfc  verified.zip' | sha256sum -c -
+          mkdir assets
+          unzip -q verified.zip "$MSI" "$SRC" SHA256SUMS -d assets
+          cd assets
+          echo "9ebad928bccdb5b424ceb14b28b3abb8027a758de4a1172298e5024533754147  $MSI" | sha256sum -c -
+          echo "68102dc84918569171c8b8c8a3a031853078ca654889b1edd6dec52a64500dd8  $SRC" | sha256sum -c -
+          sha256sum --strict -c SHA256SUMS
+          unzip -tq "$SRC"
+          unzip -p "$SRC" EchoMusic-source/third-party-sources/SOURCE_MANIFEST.json | jq -e --arg sha "$SOURCE_REF" '.echoCommit==$sha and (.sources | length)>290'
+      - name: Compare the draft with the verified files and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd assets
+          gh release create "$TAG" --draft --target "$SOURCE_REF" --title "Echo Music for Windows 0.2.11" \
+            --notes "Windows x64 production update. Audio keeps playing when you switch between artwork and video. Echo now prepares VLC earlier, prefers higher-resolution artwork, reuses cached tracks and retries failed video opens for the same recording. Use App updates to download and start the interactive installer. Android is unchanged." \
+            "$MSI" "$SRC" SHA256SUMS
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          url="repos/$GITHUB_REPOSITORY/releases/$id"
+          gh api "$url" > ../draft.json
+          jq -e --arg sha "$SOURCE_REF" '.draft and (.prerelease|not) and .target_commitish==$sha and (.assets | length)==3' ../draft.json
+          for f in "$MSI" "$SRC" SHA256SUMS; do
+            hash=$(sha256sum "$f" | cut -d' ' -f1)
+            jq -e --arg file "$f" --arg digest "sha256:$hash" --argjson bytes "$(stat -c%s "$f")" \
+              'any(.assets[]; .name==$file and .digest==$digest and .size==$bytes and .state=="uploaded")' ../draft.json
+          done
+          gh api -X PATCH "$url" -F draft=false -f make_latest=false | jq -e '(.draft|not) and (.prerelease|not)'
+          mkdir ../public
+          for f in "$MSI" "$SRC" SHA256SUMS; do
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$f" -o "../public/$f"
+            cmp "$f" "../public/$f"
+          done
+          echo "Public files match the approved candidate."
+  updater:
+    needs: publish
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 733d4ea996dc2d8695e14eb2efe2780e07d8a2f8
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21.0.12.1+1'
+      - run: ./scripts/provision_desktop_oauth.ps1 -Mode Provision
+      - run: .\gradlew.bat :desktop:publishedWindowsUpdateCheck "-PechoPublishedWindowsBaseline=0.2.10" --no-daemon
