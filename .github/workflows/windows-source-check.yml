@@ -1,0 +1,12 @@
+name: Windows source check
+on:
+  push:
+    branches: [release/windows-source-check]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -B scripts/prepare_windows_sources.py
