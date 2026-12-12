@@ -48,7 +48,7 @@ Updated 2026-12-12. Search by `###` heading rather than reading the whole file. 
 - Android foreground Standby and Windows screensaver require an actively playing focused song (paused/empty/reconnecting cannot enter). Android `DreamService` exits if no active local item is playing and hides metadata behind keyguard. Windows screensaver waits on OS display-awake requests and cannot render on the secure lock desktop.
 
 ### Windows media cache & VLC
-- Keep the current recording audible while Show Video prepares. A missing video or failed switch must leave the original recording available. Never search for a different recording to obtain video or artwork.
+- Keep one audio output and the same audio stream through Show Video, screensaver transitions and return to artwork. A missing video or failed switch must leave the original recording available. Never search for a different recording to obtain video or artwork.
 - Prefer provider artwork and upgrade large covers opportunistically. Respect the existing image host, byte and pixel limits. A higher resolution is contingent on the source.
 - Windows temporary media cache (audio-only default, 5-position window prioritizing `+1`/`+2`, per-process caps 100 MiB audio / 200 MiB video) leases active VLC files and cancels speculative transfers during focused-video loading/network-backed video. Cache tracker is Stage-only (`0.2.10+`).
 - Windows YouTube playback retries transient errors at `1s`, `3s`, `6s`, then up to `60s` max, preserving occurrence/position and skipping permanent HTTP/rate-limit errors.
