@@ -1,0 +1,87 @@
+name: Echo 0.2.11 for Windows and Android
+on:
+  push:
+    branches: [release/combined-0.2.11]
+permissions: {}
+concurrency: combined-0-2-11
+env:
+  TAG: v0.2.11.2
+  REF_SHA: 733d4ea996dc2d8695e14eb2efe2780e07d8a2f8
+  GH_REPO: addy1243/Echo
+jobs:
+  publish:
+    if: github.repository == 'addy1243/Echo'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check public feeds and recover exact signed Android and verified Windows files
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GH_REPO/releases"
+          curl -fsSL "$api/latest" | jq -r '"Latest before publication", .tag_name, .assets[].name'
+          curl -fsSL "$api?per_page=100" | jq -r '.[] | select(.draft==false and .prerelease==false) | [.tag_name, (.assets[]|select(.name|endswith(".msi"))|.name)] | @tsv' | head -10
+          cat > SHA256SUMS <<'SUMS'
+          a67175417118a81e6c29ad0bb24d5217b581112e1cf3017c891aafa0f1790cb9  EchoMusic-21.apk
+          86769fd08c46bd927118c4f2fd9e5b1ac7c6b0a909b23a52a2821ef952515000  EchoMusic-21-source.zip
+          9ebad928bccdb5b424ceb14b28b3abb8027a758de4a1172298e5024533754147  EchoMusic-Windows-x64-0.2.11.msi
+          68102dc84918569171c8b8c8a3a031853078ca654889b1edd6dec52a64500dd8  EchoMusic-source-0.2.11.1.zip
+          SUMS
+          while read -r hash file; do
+            from=v0.2.11.1
+            if [[ "$file" == EchoMusic-21* ]]; then from=v0.2.11; fi
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "https://github.com/$GH_REPO/releases/download/$from/$file" -o "$file"
+          done < SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+      - name: Publish both 0.2.11 installers on Latest after draft validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" | jq -e '.tag_name=="v0.2.11" or .tag_name=="v0.2.11.1"'
+          gh release create "$TAG" --draft --target "$REF_SHA" --title "Echo Music 0.2.11 for Windows and Android" \
+            --notes "Windows x64 and Android 0.2.11 together. Windows improves VLC startup, artwork, cache reuse and video switching. Android is the same signed code 21 APK from v0.2.11. If you already have 0.2.11 on your platform, no update is needed. Android users on the legacy 0.2.9 package must install the new package separately and verify library sync. Both original source packages are included." \
+            EchoMusic-* SHA256SUMS
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          url="repos/$GH_REPO/releases/$id"
+          gh api "$url" > draft.json
+          jq -e --arg sha "$REF_SHA" '.draft and (.prerelease|not) and .target_commitish==$sha and (.assets|length)==5' draft.json
+          for f in EchoMusic-* SHA256SUMS; do
+            jq -e --arg f "$f" --arg hash "sha256:$(sha256sum "$f" | cut -d' ' -f1)" --argjson size "$(stat -c%s "$f")" 'any(.assets[]; .name==$f and .size==$size and .digest==$hash and .state=="uploaded")' draft.json
+          done
+          gh api -X PATCH "$url" -F draft=false -f make_latest=true | jq -e '(.draft|not) and (.prerelease|not)'
+      - name: Verify anonymous update feeds and public downloads
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GH_REPO/releases"
+          for attempt in {1..12}; do
+            curl -fsSL "$api/latest" -o latest.json
+            curl -fsSL "$api?per_page=100" -o all.json
+            if jq -e --arg tag "$TAG" '.tag_name==$tag' latest.json && jq -e --arg tag "$TAG" 'any(.[]; .tag_name==$tag)' all.json; then break; fi
+            sleep 10
+          done
+          jq -e --arg tag "$TAG" '.tag_name==$tag and (.assets|length)==5' latest.json
+          jq -e --arg tag "$TAG" 'any(.[]; .tag_name==$tag and .draft==false and .prerelease==false)' all.json
+          for f in EchoMusic-* SHA256SUMS; do
+            url="https://github.com/$GH_REPO/releases/download/$TAG/$f"
+            jq -e --arg url "$url" --arg hash "sha256:$(sha256sum "$f" | cut -d' ' -f1)" 'any(.assets[]; .browser_download_url==$url and .digest==$hash and .state=="uploaded")' latest.json
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 --retry-all-errors "$url" -o downloaded
+            cmp "$f" downloaded
+            echo "Verified $f"
+          done
+  updater:
+    needs: publish
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 733d4ea996dc2d8695e14eb2efe2780e07d8a2f8
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21.0.12.1+1'
+      - run: ./scripts/provision_desktop_oauth.ps1 -Mode Provision
+      - run: .\gradlew.bat :desktop:publishedWindowsUpdateCheck "-PechoPublishedWindowsBaseline=0.2.10" --no-daemon
