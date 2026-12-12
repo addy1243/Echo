@@ -44,6 +44,28 @@ class DesktopStageMediaCacheTest {
                 }).build()
         }.build()
 
+    @Test fun earlySkipCanReuseOnlyFreshMatchingInFlightAudio() = runBlocking {
+        for (expiry in listOf(null, 1L)) {
+            val source = PlayableSource("https://rr1.googlevideo.com/videoplayback", expiresAt = expiry)
+            val track = song.copy(sourceUri = "https://www.youtube.com/watch?v=abcdefghijk")
+            DesktopStageMediaCache({ source }, client(), temporary.newFolder().toPath()).use { cache ->
+                var checked = false
+                cache.prepare(track) { progress ->
+                    if (progress.phase == StageBufferTransferPhase.DOWNLOADING) {
+                        assertFalse(cache.contains(track.id))
+                        assertNull(cache.preparingSource(track.copy(id = "youtube:bcdefghijkl")))
+                        assertNull(cache.preparingSource(track.copy(sourceUri = null)))
+                        assertEquals(if (expiry == null) source else null, cache.preparingSource(track))
+                        checked = true
+                    }
+                }.close()
+                assertTrue(checked)
+                assertNull(cache.preparingSource(track))
+                assertTrue(cache.contains(track.id))
+            }
+        }
+    }
+
     @Test fun preparePinsFixtureBytesAndExplicitReconcileRespectsActiveUse() = runBlocking {
         val tempBase = temporary.newFolder().toPath()
         val requests = mutableListOf<String>()

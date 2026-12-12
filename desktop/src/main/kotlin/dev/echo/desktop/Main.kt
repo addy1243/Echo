@@ -1923,7 +1923,7 @@ private fun DesktopFullPlayer(
                 Box((if (cinemaVideo) Modifier.fillMaxSize() else Modifier.size(if (queueOpen) 220.dp else 320.dp))
                     .background(Color.Black)) {
                     val showVideo = videoMode && !videoSurfaceReturning
-                    if (!showVideo) Cover(track, Modifier.fillMaxSize())
+                    if (!showVideo) Cover(track, Modifier.fillMaxSize(), large = true)
                     if (videoSurfaceMounted) SwingPanel(factory = { videoCanvas },
                         modifier = if (showVideo) Modifier.fillMaxSize() else Modifier.size(1.dp))
                 }
@@ -2813,10 +2813,8 @@ private fun TrackRow(track: Track, index: Int, current: Boolean, liked: Boolean,
 }
 
 @Composable
-private fun Cover(track: Track?, modifier: Modifier, circular: Boolean = false) {
-    val artwork by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, track?.artworkUri) {
-        value = loadDesktopArtwork(track?.artworkUri)
-    }
+private fun Cover(track: Track?, modifier: Modifier, circular: Boolean = false, large: Boolean = false) {
+    val artwork = rememberDesktopArtwork(track, large)
     val shape = if (circular) CircleShape else RoundedCornerShape(8.dp)
     Box(modifier.clip(shape).background(Brush.linearGradient(listOf(Color(0xFF25594F), Color(0xFF283B5E))), shape),
         contentAlignment = Alignment.Center) {

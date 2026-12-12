@@ -152,11 +152,13 @@ class YouTubeProvider @Inject constructor() : AudioSourceProvider, MusicMetadata
     }
 
     /** Returns only a fresh selection from successful audio extraction; never enters the extractor lock. */
-    fun cachedVideo(track: Track): PlayableSource? {
+    fun cachedVideo(track: Track): PlayableSource? = cachedVideoSelection(track)?.source
+
+    internal fun cachedVideoSelection(track: Track): YouTubeVideoSelection? {
         if (track.provider != id) return null
         val videoId = youtubeVideoId(track.sourceUri.orEmpty()) ?: return null
         if (track.id != "youtube:$videoId") return null
-        return videoCache.get(videoId)?.source
+        return videoCache.get(videoId)
     }
 
     suspend fun resolveVideo(track: Track): PlayableSource? {

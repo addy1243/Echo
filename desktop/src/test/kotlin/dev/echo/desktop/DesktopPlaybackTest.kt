@@ -25,6 +25,14 @@ class DesktopPlaybackTest {
         assertEquals(listOf(":no-video"), desktopAudioOnlyMediaOptions())
     }
 
+    @Test fun videoHandoffUsesLiveClockAndRespectsPausedSeekOrMissingClock() {
+        val state = DesktopPlaybackState(playing = true, positionMs = 8000)
+        assertEquals(8000L, desktopHandoffPosition(state.copy(transportRevision = 5), 7200, 4))
+        assertEquals(9250L, desktopHandoffPosition(state, 9250, state.transportRevision))
+        assertEquals(8000L, desktopHandoffPosition(state, -1, state.transportRevision))
+        assertEquals(8000L, desktopHandoffPosition(state.copy(playing = false), 7200, state.transportRevision))
+    }
+
     @Test fun videoSwitchRejectsChangedOccurrenceOrTransportSnapshot() {
         val track = song("aaaaaaaaaaa")
         val captured = DesktopPlaybackState(listOf(track, track), index = 0, occurrence = 4, transportRevision = 7)

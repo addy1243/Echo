@@ -1,8 +1,13 @@
 package dev.echo.desktop
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.loadImageBitmap
+import dev.echo.core.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,10 +20,65 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
+import kotlin.time.TimeSource
 
 internal const val MAX_ARTWORK_BYTES = 4 * 1024 * 1024
 private val artworkClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
     .connectTimeout(5, TimeUnit.SECONDS).callTimeout(10, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
+
+private val coverSize = Regex("""=(?:w[0-9]+-h[0-9]+|s[0-9]+)(?=-|$)""")
+
+private fun videoThumbnail(id: String) = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+
+internal fun youtubeArtworkPreview(track: Track): String? {
+    if (!stageCacheableTrack(track)) return track.artworkUri
+    val id = track.id.removePrefix("youtube:")
+    val url = track.artworkUri?.toHttpUrlOrNull()
+    if (url == null || !trustedDesktopArtworkUrl(track.artworkUri)) return videoThumbnail(id)
+    if (url.host == "ytimg.com" || url.host.endsWith(".ytimg.com")) {
+        // The JDK image reader may not support WebP thumbnails.
+        if (!url.encodedPath.startsWith("/vi/$id/") || !url.encodedPath.endsWith(".jpg")) return videoThumbnail(id)
+    }
+    return track.artworkUri
+}
+
+internal fun upgradedArtworkUrl(preview: String, elapsedMs: Long): String? {
+    if (elapsedMs >= 1500 || !trustedDesktopArtworkUrl(preview)) return null
+    val url = preview.toHttpUrlOrNull() ?: return null
+    if (url.host == "ytimg.com" || url.host.endsWith(".ytimg.com")) {
+        val path = url.pathSegments
+        if (path.size != 3 || path.first() != "vi" ||
+            !path[1].matches(Regex("[A-Za-z0-9_-]{11}"))) return null
+        return "https://i.ytimg.com/vi/${path[1]}/maxresdefault.jpg".takeUnless { it == preview }
+    }
+    val size = if (elapsedMs < 500) 3840 else 1024
+    val path = coverSize.replaceFirst(url.encodedPath, "=w$size-h$size")
+    return url.newBuilder().encodedPath(path).build().toString().takeUnless { path == url.encodedPath }
+}
+
+@Composable
+internal fun rememberDesktopArtwork(track: Track?, large: Boolean): ImageBitmap? {
+    val preview = remember(track) { track?.let(::youtubeArtworkPreview) }
+    return key(track?.id, preview, large) {
+        produceState<ImageBitmap?>(null) {
+            if (track == null || preview == null) return@produceState
+            // Keep the first image visible while probing for a higher resolution.
+            val start = TimeSource.Monotonic.markNow()
+            val first = loadDesktopArtwork(preview)
+            value = first
+            if (!stageCacheableTrack(track)) return@produceState
+            if (first == null) {
+                val fallback = videoThumbnail(track.id.removePrefix("youtube:"))
+                if (fallback != preview) value = loadDesktopArtwork(fallback)
+                return@produceState
+            }
+            if (!large) return@produceState
+            val upgrade = upgradedArtworkUrl(preview, start.elapsedNow().inWholeMilliseconds) ?: return@produceState
+            val better = loadDesktopArtwork(upgrade) ?: return@produceState
+            if (better.width > first.width && better.height >= first.height) value = better
+        }.value
+    }
+}
 
 suspend fun loadDesktopArtwork(uri: String?): ImageBitmap? = withContext(Dispatchers.IO) {
     if (!trustedDesktopArtworkUrl(uri)) return@withContext null

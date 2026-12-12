@@ -20,6 +20,9 @@ Search by `###` heading rather than reading the whole file. Requirements & invar
 - `EchoPlaybackService` owns `ConnectedPlaybackClient` (v1) and `ConnectedPlaybackV2Client` (v2). Ordinary Activity backgrounding keeps participation alive; when `Keep Echo available` is off, task removal stops the service only after playback pauses/ends.
 
 ### Windows playback, media cache & process lock
+- Packaged Echo warms the shared VLC factory on the audio dispatcher. Show Video reuses a fresh selection from the same YouTube ID when available. A second embedded player opens paused and, during playback, primes muted before handoff. Queue changes and offline mode cancel preparation.
+- Next prefers a complete file. If its transfer is still active, the player can reuse the validated, unexpired source before the queue update cancels prefetch. Streaming still requires network bytes.
+- The desktop full player and screensaver show the initial artwork first. Preview latency below 500 ms requests a 3840 px music cover, below 1500 ms requests 1024 px, and slower previews stay in place. Video thumbnails use the recording ID and try maxres when latency allows.
 - UI (`Main.kt`) → `DesktopPlayback` / `DesktopConnectedPlayback` → LibVLC + `DesktopSourceResolver`. Close-to-tray keeps playback and presence alive until tray Quit.
 - Five-position temporary media cache (`+1`/`+2` prioritized; 100 MiB audio / 200 MiB video) tees loopback relays into bounded captures with ETag/representation validation and cancels speculative downloads during focused-video load/network playback. Cache tracker UI is Stage-only (`0.2.10+`).
 - Single-instance lock hashes canonical normalized library path (`toRealPath` + case-folded on Windows); Stage uses a separate namespace.

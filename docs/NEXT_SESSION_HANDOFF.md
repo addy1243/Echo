@@ -1,8 +1,9 @@
-# Next session handoff — 2026-12-10
+# Next session handoff — 2026-12-12
 
 Start here. Read only the targeted section of [IMP.md](IMP.md), [ARCHITECTURE.md](ARCHITECTURE.md), or [SKILL.md](../.agents/skills/echo-windows-shipping/SKILL.md) if you touch that subsystem.
 
 ## Current State
+- GitHub merged #5 into #3, then #3 and #6 into main. Desktop changes on `fix/desktop-playback` need a packaged Windows check for first-play latency, early Next, slow cover fallback, repeated Show Video, seek/pause during the switch, and skip during video preparation.
 - **Branch / Release:** `fix/device-startup-pr3` carries `v0.2.11` (`85b68af`, published at [v0.2.11](https://github.com/addy1243/Echo/releases/tag/v0.2.11) with Android `0.2.11/code21` `dev.echo.music.v2` + Android-only `EchoMusic-21-source.zip` + mirrored Windows `0.2.10` from `v0.2.9.1`). Release record: [docs/releases/0.2.11.md](releases/0.2.11.md).
 - **Android Release Keystore & CI Signing:** Dedicated PKCS12 keystore (`SHA-1: 6A:56:73:65:18:C5:80:0C:73:DC:08:B3:F9:FA:6B:62:E0:A8:97:A2`) is stored in `addy1243/Echo` GitHub Secrets (`ECHO_RELEASE_KEYSTORE_BASE64`, `ECHO_RELEASE_KEY_ALIAS`, `ECHO_RELEASE_STORE_PASSWORD`, `ECHO_RELEASE_KEY_PASSWORD`). Because GitHub Secrets are write-only (cannot be viewed/downloaded back in UI or `gh`), future builds without a local keystore use `.github/workflows/android-release.yml` (`workflow_dispatch`) to sign and verify `EchoMusic-<versionCode>.apk` directly on GitHub Actions. `dev.echo.music.v2` (`1:886330954520:android:6386b332a7932f44a5046d`) is registered in `echo-85da4`.
 - **Secrets Policy:** Any created signing key, credential, or sensitive secret must be added to GitHub repository secrets (never committed, logged, or placed in docs).

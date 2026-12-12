@@ -1,11 +1,11 @@
 # Echo project requirements and invariants
 
-Updated 2026-12-10. Search by `###` heading rather than reading the whole file. Current state: [LOGS.md](LOGS.md) · Design: [ARCHITECTURE.md](ARCHITECTURE.md).
+Updated 2026-12-12. Search by `###` heading rather than reading the whole file. Current state: [LOGS.md](LOGS.md) · Design: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Current release & active work
 
 - **Published baseline:** Android `0.2.11/code21` (`dev.echo.music.v2`, [v0.2.11](releases/0.2.11.md), `85b68af572170e76188cbf011c3981856828058b`, alongside legacy `0.2.9/code20` `dev.echo.music`), Windows `0.2.10` ([v0.2.9.1](releases/0.2.9.1.md), `1497ca936e828a75b4eaeb6f53166b31b2b1d41c`, also mirrored in `v0.2.11`). Prior tags/assets are immutable.
-- **Draft PR #3 target (unpublished):** Windows `0.2.11` with private 64-bit VLC 3.0.24 runtime (and `liveStage` test variants).
+- **Merged PR #3 target (unpublished):** Windows `0.2.11` with private 64-bit VLC 3.0.24 runtime (and `liveStage` test variants).
 - **Release gates open:** Post-fix pre-sync paired presence on `dev.echo.music.v2`, VLC 3.0.24 plugin/dependency corresponding source & notices (`licenses/desktop-runtime/vlc-3.0.24-windows-plugins.json` + `require_reviewed_native_sources`), and Windows interactive MSI install/upgrade/data preservation + fresh-profile sign-in.
 - **Mixed checkout rule:** Inspect `git status` and diff before editing; never blanket-stage, reset, commit, or publish without authorization.
 
@@ -48,6 +48,8 @@ Updated 2026-12-10. Search by `###` heading rather than reading the whole file. 
 - Android foreground Standby and Windows screensaver require an actively playing focused song (paused/empty/reconnecting cannot enter). Android `DreamService` exits if no active local item is playing and hides metadata behind keyguard. Windows screensaver waits on OS display-awake requests and cannot render on the secure lock desktop.
 
 ### Windows media cache & VLC
+- Keep the current recording audible while Show Video prepares. A missing video or failed switch must leave the original recording available. Never search for a different recording to obtain video or artwork.
+- Prefer provider artwork and upgrade large covers opportunistically. Respect the existing image host, byte and pixel limits. A higher resolution is contingent on the source.
 - Windows temporary media cache (audio-only default, 5-position window prioritizing `+1`/`+2`, per-process caps 100 MiB audio / 200 MiB video) leases active VLC files and cancels speculative transfers during focused-video loading/network-backed video. Cache tracker is Stage-only (`0.2.10+`).
 - Windows YouTube playback retries transient errors at `1s`, `3s`, `6s`, then up to `60s` max, preserving occurrence/position and skipping permanent HTTP/rate-limit errors.
 - Windows bundles private 64-bit VLC 3.0.24; never silently install system VLC. Distribution requires complete corresponding source and notices for VLC and its bundled plugins/dependencies.
