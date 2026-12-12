@@ -1,0 +1,27 @@
+name: Inspect production feeds for 0.2.12
+on:
+  push:
+    branches: [verify/feeds-0.2.12]
+permissions:
+  contents: read
+jobs:
+  feeds:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare public API responses with release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for path in releases/latest 'releases?per_page=100'; do
+            endpoint="repos/$GITHUB_REPOSITORY/$path"
+            gh api "$endpoint" > auth.json
+            code=$(curl -sS -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -D headers -w '%{http_code}' -o anon.json "https://api.github.com/$endpoint")
+            echo "$path HTTP $code"
+            grep -iE '^(x-ratelimit|retry-after|cache-control|age:)' headers || true
+            feeds=(auth.json)
+            if [[ $code == 200 ]]; then feeds+=(anon.json); else jq -r '.message // "No message"' anon.json | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[address]/g' | head -c 180; fi
+            for f in "${feeds[@]}"; do
+              jq -e 'if type=="array" then map(select(.tag_name=="v0.2.12"))[0] else . end | select(.tag_name=="v0.2.12" and .draft==false and .prerelease==false and (.assets|length)==5) | .assets[] | [.name,.size,.digest,.state] | @tsv' -r "$f"
+            done
+          done
