@@ -136,6 +136,21 @@ class YouTubeProviderTest {
         }
     }
 
+    @Test fun compatibleSelectionPrefersProgressiveThenSmallerSeparateWithoutRelaxingTrust() {
+        val high = video("$mediaUrl&itag=313", "2160p", true, DeliveryMethod.DASH)
+        val hd = video("$mediaUrl&itag=137", "1080p", true, DeliveryMethod.DASH)
+        val combined = video("$mediaUrl&itag=18", "360p")
+        val expired = video("https://googlevideo.com/file?expire=1")
+        val unsafe = video("https://googlevideo.com.evil.example/file")
+        val separate = listOf(high, hd, expired, unsafe)
+        assertEquals(high.content, selectYouTubeVideoSelection(separate, 1000)!!.source.uri)
+        assertEquals(hd.content, selectYouTubeVideoSelection(separate, 1000, compatible = true)!!.source.uri)
+        val recovery = selectYouTubeVideoSelection(separate + combined, 1000, compatible = true)!!
+        assertEquals(combined.content, recovery.source.uri)
+        assertFalse(recovery.requiresAudioSlave)
+        assertNull(selectYouTubeVideoSelection(listOf(expired, unsafe), 1000, compatible = true))
+    }
+
     @Test fun cachedVideoSelectionExpiresByElapsedAgeAndSignedUrlExpiry() {
         var elapsed = 0L
         var wall = 1_000_000L

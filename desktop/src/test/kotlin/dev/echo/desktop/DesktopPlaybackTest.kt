@@ -47,6 +47,15 @@ class DesktopPlaybackTest {
         assertEquals(listOf(":no-audio", ":demux=avformat"), desktopSilentVideoOptions(true))
     }
 
+    @Test fun recoverVideoOpenOnlyForCurrentPlaybackAndRetryableStreams() {
+        assertTrue(canRetryVideoOpen(true, null))
+        assertTrue(canRetryVideoOpen(true, 403))
+        assertTrue(canRetryVideoOpen(true, 410))
+        assertFalse(canRetryVideoOpen(false, null))
+        assertFalse(canRetryVideoOpen(true, 429))
+        assertFalse(canRetryVideoOpen(true, 404))
+    }
+
     @Test fun videoDriftCorrectionIgnoresMissingClocksAndWaitsForSeeksToSettle() {
         assertFalse(desktopVideoNeedsCorrection(5000, -1, 2000))
         assertFalse(desktopVideoNeedsCorrection(5000, 4800, 2000))

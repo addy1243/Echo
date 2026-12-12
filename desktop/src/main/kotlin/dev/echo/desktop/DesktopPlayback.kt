@@ -23,6 +23,7 @@ import dev.echo.core.connected.validateTransferQueue
 import dev.echo.data.firebase.ConnectedPlaybackAction
 import dev.echo.data.firebase.ConnectedPlaybackCommand
 import dev.echo.data.provider.YouTubeProvider
+import dev.echo.data.provider.YouTubeRequestException
 import java.awt.Canvas
 import java.io.Closeable
 import java.io.File
@@ -67,8 +68,11 @@ internal fun desktopLocalVideoEligible(stagingMode: Boolean, stageLiveLocal: Boo
 internal fun desktopAudioOnlyMediaOptions(): List<String> = listOf(":no-video")
 
 // Never open another audio output, even for muxed YouTube fallback streams.
-internal fun desktopSilentVideoOptions(videoOnly: Boolean): List<String> =
-    if (videoOnly) listOf(":no-audio", ":demux=avformat") else listOf(":no-audio")
+internal fun desktopSilentVideoOptions(forceDemux: Boolean): List<String> =
+    if (forceDemux) listOf(":no-audio", ":demux=avformat") else listOf(":no-audio")
+
+internal fun canRetryVideoOpen(current: Boolean, responseCode: Int?): Boolean =
+    current && (responseCode == null || responseCode == 403 || responseCode == 410)
 
 internal fun desktopVideoNeedsCorrection(audioMs: Long, videoMs: Long, sinceSeekMs: Long): Boolean =
     audioMs >= 0 && videoMs >= 0 && sinceSeekMs >= 1500 && kotlin.math.abs(audioMs - videoMs) > 400
@@ -393,7 +397,8 @@ class DesktopPlayback internal constructor(
     private var videoSource: DesktopAudioSource? = null
     private var cachedVideoLease: CachedStageVideo? = null
     private var videoLocator: String? = null
-    private var videoOnlyStream = false
+    private var forceVideoDemux = false
+    private var compatibleVideoGeneration: Long? = null
     private var videoPlayer: MediaPlayer? = null
     private var videoSeekAt = TimeSource.Monotonic.markNow()
     val videoCanvas = Canvas()
@@ -1042,8 +1047,8 @@ class DesktopPlayback internal constructor(
                 actual?.let { java.net.URI(it).scheme == "file" && File(java.net.URI(it)).canonicalFile == File(requested).canonicalFile } == true
             }.getOrDefault(false)
 
-    private suspend fun openSilentVideo(native: MediaPlayer, uri: String, videoOnly: Boolean, startPositionMs: Long) {
-        val options = desktopSilentVideoOptions(videoOnly)
+    private suspend fun openSilentVideo(native: MediaPlayer, uri: String, forceDemux: Boolean, startPositionMs: Long) {
+        val options = desktopSilentVideoOptions(forceDemux)
         val ready = CompletableDeferred<Boolean>()
         val listener = object : MediaPlayerEventAdapter() {
             override fun paused(mediaPlayer: MediaPlayer) {
@@ -1288,7 +1293,7 @@ class DesktopPlayback internal constructor(
         cachedVideoLease?.close()
         cachedVideoLease = null
         videoLocator = null
-        videoOnlyStream = false
+        forceVideoDemux = false
     }
 
     private fun hideVideo(error: String? = null) {
@@ -1328,12 +1333,15 @@ class DesktopPlayback internal constructor(
             try {
                 // A screensaver handoff can reuse the current video lease or loopback URL.
                 val existing = videoLocator
-                if (existing == null && stagePreparationEnabled) {
+                // Do not reopen a known failing cached file when video is toggled on this song.
+                val compatible = compatibleVideoGeneration == ticket
+                if (existing == null && !compatible && stagePreparationEnabled) {
                     // A cache miss (including eviction during a switch) falls through to streaming.
                     lease = runCatching { stageVideoCache?.pin(track.id) }.getOrNull()
                 }
                 val selection = if (existing == null && lease == null)
-                    provider.cachedVideoSelection(track) ?: provider.resolveVideoSelection(track)
+                    (if (compatible) provider.resolveVideoSelection(track, compatible = true)
+                    else provider.cachedVideoSelection(track) ?: provider.resolveVideoSelection(track))
                     ?: error("No compatible video is available") else null
                 ensureActive()
                 if (!current()) return@coroutineScope false
@@ -1343,37 +1351,49 @@ class DesktopPlayback internal constructor(
                 }
                 check(canvasReady == true) { "The video surface is unavailable" }
                 if (!current()) return@coroutineScope false
-                val staged = playbackFactory().mediaPlayers().newEmbeddedMediaPlayer()
-                candidate = staged
-                staged.videoSurface().set(playbackFactory().videoSurfaces().newVideoSurface(target))
                 val revision = state.value.transportRevision
-                val position = state.value.positionMs.coerceAtLeast(0)
-                var videoOnly = selection?.requiresAudioSlave ?: lease?.requiresAudioSlave ?: videoOnlyStream
-                if (selection != null) {
-                    check(validDesktopYouTubeSource(selection.source)) { "Unsupported video source" }
-                    relay = createVideoRelay(track, ticket, occurrence, selection.source, videoOnly, { relay === it }) {
-                        provider.resolveVideoSelection(track)?.takeIf {
-                            it.requiresAudioSlave == selection.requiresAudioSlave &&
-                                sameDesktopYouTubeRepresentation(selection.source, it.source)
+                var forceDemux = lease?.requiresAudioSlave ?: forceVideoDemux
+                var locator = existing ?: lease?.file?.absolutePath
+                fun startRelay(source: PlayableSource, separate: Boolean, compatible: Boolean) {
+                    check(validDesktopYouTubeSource(source)) { "Unsupported video source" }
+                    forceDemux = separate && !compatible
+                    relay = createVideoRelay(track, ticket, occurrence, source, separate, { relay === it }) {
+                        provider.resolveVideoSelection(track, compatible = compatible)?.takeIf {
+                            it.requiresAudioSlave == separate && sameDesktopYouTubeRepresentation(source, it.source)
                         }?.source
                     }
+                    locator = relay?.uri
                 }
-                var locator = existing ?: lease?.file?.absolutePath ?: relay?.uri ?: error("Missing video source")
-                try {
-                    openSilentVideo(staged, locator, videoOnly, position)
-                } catch (failure: Throwable) {
-                    val fallback = selection?.muxedFallback
-                    if (failure is CancellationException || !current() || !videoOnly ||
-                        fallback == null || !validDesktopYouTubeSource(fallback)) throw failure
+                if (selection != null) startRelay(selection.source, selection.requiresAudioSlave, compatible)
+                var position = state.value.positionMs.coerceAtLeast(0)
+                suspend fun open(): MediaPlayer {
+                    val staged = playbackFactory().mediaPlayers().newEmbeddedMediaPlayer()
+                    candidate = staged
+                    staged.videoSurface().set(playbackFactory().videoSurfaces().newVideoSurface(target))
+                    openSilentVideo(staged, checkNotNull(locator), forceDemux, position)
+                    return staged
+                }
+                val staged = try {
+                    open()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: IllegalStateException) {
+                    val status = (relay ?: videoSource)?.terminalResponseCode
+                    if (compatible || !canRetryVideoOpen(current(), status)) throw failure
+                    // A failed native player can still deliver late events. Retry with a clean player
+                    // and let VLC detect the container, including for cached video-only failures.
+                    candidate?.release()
+                    candidate = null
                     relay?.close()
-                    relay = createVideoRelay(track, ticket, occurrence, fallback, false, { relay === it }) {
-                        provider.resolveVideoSelection(track)?.muxedFallback?.takeIf {
-                            sameDesktopYouTubeRepresentation(fallback, it)
-                        }
-                    }
-                    videoOnly = false
-                    locator = relay.uri
-                    openSilentVideo(staged, locator, false, position)
+                    relay = null
+                    lease?.close()
+                    lease = null
+                    val fresh = provider.resolveVideoSelection(track, compatible = true) ?: throw failure
+                    ensureActive()
+                    if (!current() || !target.isDisplayable) return@coroutineScope false
+                    startRelay(fresh.source, fresh.requiresAudioSlave, true)
+                    position = state.value.positionMs.coerceAtLeast(0)
+                    open().also { compatibleVideoGeneration = ticket }
                 }
                 ensureActive()
                 if (!current() || !target.isDisplayable) return@coroutineScope false
@@ -1395,15 +1415,17 @@ class DesktopPlayback internal constructor(
                 candidate = null
                 videoSeekAt = TimeSource.Monotonic.markNow()
                 boundVideoCanvas = target
-                if (existing == null) {
+                runCatching { old?.release() }
+                if (existing == null || relay != null) {
+                    videoSource?.close()
+                    cachedVideoLease?.close()
                     videoSource = relay
                     relay = null
                     cachedVideoLease = lease
                     lease = null
                     videoLocator = locator
-                    videoOnlyStream = videoOnly
+                    forceVideoDemux = forceDemux
                 }
-                runCatching { old?.release() }
                 update { it.copy(videoMode = true, videoLoading = false) }
                 if (target === videoCanvas) scope.launch {
                     var playingTicks = 0
@@ -1418,8 +1440,16 @@ class DesktopPlayback internal constructor(
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (failure: Throwable) {
-                if (current()) update { it.copy(videoError = failure.message ?: "Could not display video") }
+            } catch (failure: Exception) {
+                if (current()) {
+                    val status = (relay ?: videoSource)?.terminalResponseCode
+                    val message = if (failure is YouTubeRequestException && failure.message != null) failure.message else when (status) {
+                        429 -> "YouTube is limiting video requests. Try again later."
+                        403, 410 -> "YouTube rejected the video stream. Try Show Video again later."
+                        else -> "Video couldn't open for this recording. You can still listen with artwork."
+                    }
+                    update { it.copy(videoError = message) }
+                }
                 false
             } finally {
                 runCatching { candidate?.release() }
