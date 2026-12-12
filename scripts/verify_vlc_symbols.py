@@ -28,7 +28,11 @@ with zipfile.ZipFile(archive) as binary, tempfile.TemporaryDirectory() as tmp:
             if b'DW_AT_comp_dir' not in line: continue
             path = line.decode(errors='replace').strip().split(': ')[-1].replace('\\','/')
             paths.add(path)
-        if proc.wait(): print('DWARF diagnostic',name,len(paths))
+        if proc.wait():
+            data = subprocess.check_output(["strings", str(debug)])
+            paths.update(m.decode() for m in re.findall(rb"/builds/[^ \n]+/contrib/contrib-win64/[a-zA-Z0-9_.+-]+",data))
+            print("Recovered paths",name,sorted(paths))
+            if not paths: raise ValueError(name)
         report[name] = {'crc32':format(crc,'08x'),'directories':sorted(paths)}
         directories.update(paths)
 if len(report)!=362: raise ValueError('Incomplete native coverage')

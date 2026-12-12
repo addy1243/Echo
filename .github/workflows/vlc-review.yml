@@ -23,6 +23,11 @@ jobs:
           sha256sum -c vlc-3.0.24-win64-debugsym.7z.sha256
           7z x -osymbols vlc-3.0.24-win64-debugsym.7z >/dev/null
           cd ../..
+          for url in https://ftp.gnu.org/gnu/gcc/gcc-6.4.0/gcc-6.4.0.tar.xz https://github.com/mingw-w64/mingw-w64/archive/refs/tags/v14.0.0.tar.gz; do
+            curl --proto "=https" --proto-redir "=https" -fsSL "$url" -o build/compiler.tar
+            sha256sum build/compiler.tar
+            tar tf build/compiler.tar | grep -Ei "(COPYING.RUNTIME|mingw-w64-crt/(COPYING|LICENSE)|COPYING.MinGW)" | head -15
+          done
           python3 scripts/verify_vlc_symbols.py
       - uses: actions/upload-artifact@v4
         with:
