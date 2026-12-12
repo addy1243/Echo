@@ -1,0 +1,54 @@
+name: Check public Windows 0.2.12 and Android 0.2.11
+on:
+  push:
+    branches: [verify/windows-0.2.12]
+permissions:
+  contents: read
+env:
+  TAG: v0.2.12
+  GH_REPO: addy1243/Echo
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify public files and both feeds
+        run: |
+          set -euo pipefail
+          cat > SHA256SUMS <<'SUMS'
+          340207964ac450c534f46da44e998b648404e0b83c4ebc7dbeb64a78bd777600  EchoMusic-Windows-x64-0.2.12.msi
+          864d9cd27349485e5f3d29fcb334736b8b136bd68698e05bad35218df4e9c246  EchoMusic-source-0.2.12.zip
+          a67175417118a81e6c29ad0bb24d5217b581112e1cf3017c891aafa0f1790cb9  EchoMusic-21.apk
+          86769fd08c46bd927118c4f2fd9e5b1ac7c6b0a909b23a52a2821ef952515000  EchoMusic-21-source.zip
+          SUMS
+          root="https://github.com/$GH_REPO/releases/download/$TAG"
+          curl -fsSL --retry 3 --retry-all-errors "$root/SHA256SUMS" -o public.txt
+          diff --strip-trailing-cr SHA256SUMS public.txt
+          while read -r hash file; do
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-all-errors "$root/$file" -o "$file"
+          done < SHA256SUMS
+          sha256sum -c SHA256SUMS
+          for path in latest '?per_page=100'; do
+            url="https://api.github.com/repos/$GH_REPO/releases"
+            if [[ "$path" == latest ]]; then url="$url/latest"; else url="$url$path"; fi
+            curl --retry 3 --retry-all-errors -fsSL "$url" -o feed.json
+            jq -e --arg tag "$TAG" 'if type=="array" then map(select(.tag_name==$tag))[0] else . end | select(.tag_name==$tag and .draft==false and .prerelease==false and (.assets|length)==5)' feed.json > published.json
+            for f in EchoMusic-* SHA256SUMS; do
+              jq -e --arg url "$root/$f" --arg hash "sha256:$(sha256sum "$f"|cut -d' ' -f1)" --argjson size "$(stat -c%s "$f")" 'any(.assets[]; .browser_download_url==$url and .digest==$hash and .size==$size and .state=="uploaded")' published.json
+            done
+            echo "PASS public $path"
+          done
+  updater:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 733d4ea996dc2d8695e14eb2efe2780e07d8a2f8
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21.0.12.1+1'
+      - run: ./scripts/provision_desktop_oauth.ps1 -Mode Provision
+      - run: .\gradlew.bat :desktop:publishedWindowsUpdateCheck "-PechoPublishedWindowsBaseline=0.2.11" --no-daemon
