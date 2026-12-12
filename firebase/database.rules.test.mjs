@@ -75,6 +75,36 @@ test('owner-only live playback, strict envelopes and cross-account denial', asyn
   assert.equal((await request(path, 'DELETE', uid)).status, 200);
 });
 
+test('idle players publish presence to their owner before playback', async () => {
+  const uid = `idle-owner-${Date.now()}`;
+  const legacyPath = `users/${uid}/playback/devices/phone`;
+  const legacy = { label: 'Phone', sessionId: 'session-idle', updatedAt: timestamp, controlEnabled: true,
+    player: { trackId: null, title: null, artist: null, isPlaying: false, positionMs: 0, durationMs: 0,
+      trackRevision: '0', queueRevision: '0' } };
+  const v2Path = `users/${uid}/playbackV2/devices/phone`;
+  const v2 = { label: 'Phone', sessionId: 'session-idle', updatedAt: timestamp, enabled: true,
+    capabilities: ['group', 'move'], snapshot: { fence: { sessionId: 'session-idle', queueRevision: 0,
+      occurrenceRevision: 0, transportRevision: 0 }, currentOccurrenceId: '', positionMs: 0, playing: false,
+      ready: false, error: '', ended: false, recordingId: '', title: '', artist: '', durationMs: 0 } };
+  for (const [path, payload] of [[legacyPath, legacy], [v2Path, v2]]) {
+    assert.equal((await request(path, 'PUT', 'someone-else', payload)).status, 401);
+    assert.equal((await request(path, 'GET', 'someone-else')).status, 401);
+    let result = await request(path, 'PUT', uid, payload);
+    assert.equal(result.status, 200, await result.text());
+    result = await request(path, 'GET', uid);
+    assert.equal(result.status, 200);
+    const row = await result.json();
+    assert.equal(row.sessionId, 'session-idle');
+    if (path === legacyPath) {
+      assert.equal(row.player.isPlaying, false);
+      assert.equal('trackId' in row.player, false);
+    } else {
+      assert.equal(row.snapshot.playing, false);
+      assert.equal(row.snapshot.recordingId, '');
+    }
+  }
+});
+
 test('playback v2 MOVE and bounded group rows enforce owner, safe payloads, fences and immutable plans', async () => {
   const uid = `v2-owner-${Date.now()}`;
   const base = `users/${uid}/playbackV2`;

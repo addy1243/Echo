@@ -156,24 +156,30 @@ private fun playerDeviceName(label: String) = label.removePrefix("Echo · ").tri
 private fun playerTabName(label: String) = label.removePrefix("Echo · ").replace(" · Demo ", " ").trim().ifBlank { label }
 
 internal fun desktopDataDirectory(stagingMode: Boolean, localAppData: String?, userHome: String,
-    stagingOverride: String? = null): java.nio.file.Path {
+    stagingOverride: String? = null, liveStage: Boolean = false): java.nio.file.Path {
     val base = java.nio.file.Path.of(localAppData ?: userHome)
+    if (liveStage) return base.resolve("EchoMusicStageLive")
     return if (stagingMode) java.nio.file.Path.of(stagingOverride ?: base.resolve("EchoMusicStage").toString())
         else base.resolve("EchoMusic")
 }
 
+internal fun desktopLibraryPath(dataDirectory: java.nio.file.Path, stagingMode: Boolean, liveStage: Boolean,
+    productionOverride: String?): java.nio.file.Path =
+    if (!stagingMode && !liveStage && productionOverride != null) java.nio.file.Path.of(productionOverride)
+    else dataDirectory.resolve("library.json")
+
+internal fun desktopUpdatesEnabled(stagingMode: Boolean, liveStage: Boolean): Boolean = !stagingMode && !liveStage
+
 internal fun desktopScreensaverPreferencesPath(libraryFile: java.nio.file.Path, stagingMode: Boolean): java.nio.file.Path =
     libraryFile.resolveSibling(if (stagingMode) "stage-screensaver.json" else "screensaver.json")
 
-internal fun launchDesktop(stagingMode: Boolean) = application {
-    val dataDirectory = remember(stagingMode) {
+internal fun launchDesktop(stagingMode: Boolean, liveStage: Boolean = false) = application {
+    val dataDirectory = remember(stagingMode, liveStage) {
         desktopDataDirectory(stagingMode, System.getenv("LOCALAPPDATA"), System.getProperty("user.home"),
-            System.getProperty("echo.staging.data"))
+            System.getProperty("echo.staging.data"), liveStage)
     }
-    val libraryFile = remember(stagingMode, dataDirectory) {
-        if (!stagingMode) System.getProperty("echo.desktop.library")?.let { java.nio.file.Path.of(it) }
-            ?: dataDirectory.resolve("library.json")
-        else dataDirectory.resolve("library.json")
+    val libraryFile = remember(stagingMode, liveStage, dataDirectory) {
+        desktopLibraryPath(dataDirectory, stagingMode, liveStage, System.getProperty("echo.desktop.library"))
     }
     var windowVisible by remember { mutableStateOf(true) }
     val windowState = rememberWindowState(placement = WindowPlacement.Maximized, width = 1280.dp, height = 760.dp)
@@ -203,9 +209,9 @@ internal fun launchDesktop(stagingMode: Boolean) = application {
     }
     val showWindow = { windowState.isMinimized = false; windowVisible = true }
     var activation by remember { mutableIntStateOf(0) }
-    val singleInstance = remember(libraryFile, dataDirectory, stagingMode) {
+    val singleInstance = remember(libraryFile, dataDirectory, stagingMode, liveStage) {
         DesktopSingleInstance.acquire(libraryFile, dataDirectory.resolve("instances"),
-            if (stagingMode) "stage" else "production") { showWindow(); activation++ }
+            if (liveStage) "stage-live" else if (stagingMode) "stage" else "production") { showWindow(); activation++ }
     }
     DisposableEffect(singleInstance) { onDispose { singleInstance?.close() } }
     if (singleInstance == null) {
@@ -260,17 +266,18 @@ internal fun launchDesktop(stagingMode: Boolean) = application {
         }
     }
     val quit = { player?.close(); offline.close(); exitApplication() }
-    Tray(icon = painterResource("echo-icon.png"), tooltip = "Echo Music", onAction = showWindow) {
-        Item("Open Echo Music", onClick = showWindow)
+    val desktopName = if (liveStage) "Echo Music · Staging" else "Echo Music"
+    Tray(icon = painterResource("echo-icon.png"), tooltip = desktopName, onAction = showWindow) {
+        Item("Open $desktopName", onClick = showWindow)
         Separator()
-        Item("Quit Echo Music", onClick = quit)
+        Item("Quit $desktopName", onClick = quit)
     }
     Window(visible = windowVisible, onCloseRequest = {
         if (stageSaverMode == StageSaverMode.MAIN_WINDOW) exitStageSaver()
         else if (videoFullscreen != null) exitVideoFullscreen()
         else if (preferences.closeToTray) windowVisible = false else quit()
     }, alwaysOnTop = stageSaverMode == StageSaverMode.MAIN_WINDOW,
-        title = if (stagingMode) "Echo Music · Staging" else "Echo Music", icon = painterResource("echo-icon.png"),
+        title = if (stagingMode || liveStage) "Echo Music · Staging" else "Echo Music", icon = painterResource("echo-icon.png"),
         state = windowState) {
         LaunchedEffect(activation) {
             window.minimumSize = Dimension(1060, 650)
@@ -306,7 +313,7 @@ internal fun launchDesktop(stagingMode: Boolean) = application {
             else darkColorScheme(primary = readableAccent, onPrimary = Color.Black,
                 background = androidx.compose.ui.graphics.lerp(DarkCanvas, accent, .04f), surface = androidx.compose.ui.graphics.lerp(DarkPanel, accent, .06f), onSurface = Color(0xFFEAF0F7))
         MaterialTheme(colorScheme = colors) {
-            if (store != null && player != null) DesktopApp(store, provider, player, offline, stagingMode, preferences,
+            if (store != null && player != null) DesktopApp(store, provider, player, offline, stagingMode, liveStage, preferences,
                 stageMediaCache != null, stageVideoCache != null,
                 desktopSpotifyArchiveDirectory(dataDirectory), dataDirectory.resolve("google-account.dpapi"),
                 windowVisible && !windowState.isMinimized, stageSaverMode, { stageSaverModeState.value },
@@ -327,7 +334,7 @@ internal fun launchDesktop(stagingMode: Boolean) = application {
                     Text("Your library needs attention", fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text("Echo could not read its saved library. The original file has been preserved.\n\n" +
                         (startup.exceptionOrNull()?.message ?: "Unknown library error") +
-                        "\n\nLibrary: " + (System.getProperty("echo.desktop.library") ?: "${System.getenv("LOCALAPPDATA")}/EchoMusic/library.json"),
+                        "\n\nLibrary: " + libraryFile,
                         modifier = Modifier.padding(vertical = 24.dp))
                     Button(onClick = quit) { Text("Quit Echo Music") }
                 }
@@ -341,7 +348,7 @@ fun main() = launchDesktop(stagingMode = false)
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player: DesktopPlayback,
-    offline: DesktopOfflineRepository, stagingMode: Boolean, preferences: DesktopPreferences,
+    offline: DesktopOfflineRepository, stagingMode: Boolean, liveStage: Boolean, preferences: DesktopPreferences,
     mediaCacheAvailable: Boolean, videoCacheAvailable: Boolean,
     spotifyArchiveDirectory: java.nio.file.Path, accountFile: java.nio.file.Path,
     windowVisible: Boolean, stageSaverMode: StageSaverMode?, currentStageSaverMode: () -> StageSaverMode?,
@@ -351,10 +358,12 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     val stageSaverActive = stageSaverMode != null
     val stageCinemaActive = stageSaverMode == StageSaverMode.CINEMA
     val scope = rememberCoroutineScope()
-    val updater = remember { DesktopUpdater() }
+    val updater = remember(liveStage, store.file) {
+        if (liveStage) DesktopUpdater(root = store.file.parent.resolve("updates")) else DesktopUpdater()
+    }
     val update by updater.state.collectAsState()
     var showUpdates by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { if (!stagingMode) updater.check(manual = false) }
+    LaunchedEffect(Unit) { if (desktopUpdatesEnabled(stagingMode, liveStage)) updater.check(manual = false) }
     LaunchedEffect(update.phase) {
         if (update.phase in setOf(DesktopUpdatePhase.AVAILABLE, DesktopUpdatePhase.READY)) showUpdates = true
     }
@@ -366,8 +375,8 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     val stageScreensaverPreferences = remember(stagingMode, store.file) {
         StageScreensaverPreferences(desktopScreensaverPreferencesPath(store.file, stagingMode))
     }
-    val connectedPlayback: DesktopConnectedPlaybackBackend = remember(stagingMode) {
-        stageSimulator ?: DesktopConnectedPlayback(store, google, player)
+    val connectedPlayback: DesktopConnectedPlaybackBackend = remember(stagingMode, liveStage) {
+        stageSimulator ?: DesktopConnectedPlayback(store, google, player, liveStage = liveStage)
     }
     val connectedState by connectedPlayback.state.collectAsState()
     val connectedV2 by connectedPlayback.v2State.collectAsState()
@@ -1215,7 +1224,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     Spacer(Modifier.height(20.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     if (!stagingMode) TextButton(onClick = { showDevices = true }) { Text("Devices & account", color = Muted) }
-                    if (!stagingMode) TextButton(onClick = { showUpdates = true }) { Text("App updates", color = Muted) }
+                    if (desktopUpdatesEnabled(stagingMode, liveStage)) TextButton(onClick = { showUpdates = true }) { Text("App updates", color = Muted) }
                     TextButton(onClick = { importInitialFilePicker = false; showImport = true }) { Text("Import playlist", color = Muted) }
                     TextButton(onClick = { scope.launch {
                         val file = chooseFiles(true).firstOrNull() ?: return@launch
@@ -1724,7 +1733,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         onDismiss = { showImport = false; importInitialLink = null; importInitialFilePicker = false }, initialLink = importInitialLink,
         initialFilePicker = importInitialFilePicker,
         onlineAllowed = !downloads.offlineOnly)
-    if (showUpdates && !stagingMode) DesktopUpdatesDialog(updater, scope, onDismiss = { showUpdates = false })
+    if (showUpdates && desktopUpdatesEnabled(stagingMode, liveStage)) DesktopUpdatesDialog(updater, scope, onDismiss = { showUpdates = false })
     notice?.let { message -> AlertDialog(onDismissRequest = { notice = null }, title = { Text("Echo") },
         text = { Text(message) }, confirmButton = { TextButton(onClick = { notice = null }) { Text("OK") } }) }
     if (newPlaylist) AlertDialog(onDismissRequest = { newPlaylist = false }, title = { Text("New playlist") },

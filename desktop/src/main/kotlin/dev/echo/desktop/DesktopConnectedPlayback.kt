@@ -52,12 +52,16 @@ internal interface DesktopConnectedPlaybackBackend {
     fun stop()
 }
 
+internal fun desktopConnectedPlaybackDeviceLabel(liveStage: Boolean) =
+    if (liveStage) "Echo Stage for Windows" else "Echo for Windows"
+
 /** Foreground presence and controls while signed in; authentication is delegated to the existing desktop account. */
 internal class DesktopConnectedPlayback(
     private val store: DesktopLibrary,
     private val google: DesktopGoogleAccount,
     private val player: DesktopPlayback,
     @Suppress("UNUSED_PARAMETER") preferences: Preferences = Preferences.userNodeForPackage(DesktopConnectedPlayback::class.java),
+    private val liveStage: Boolean = false,
 ) : DesktopConnectedPlaybackBackend {
     override
     val deviceId: String by lazy {
@@ -82,7 +86,7 @@ internal class DesktopConnectedPlayback(
         val connected = ConnectedPlaybackClient(
             databaseUrl = EchoFirebaseProject.realtimeDatabaseUrl,
             deviceId = deviceId,
-            label = "Echo for Windows",
+            label = desktopConnectedPlaybackDeviceLabel(liveStage),
             sessionProvider = {
                 check(google.state.value.email == expectedAccount) { "Account changed; reconnect connected playback" }
                 google.firebaseSession(EchoFirebaseProject.configuration()).also {
@@ -102,7 +106,7 @@ internal class DesktopConnectedPlayback(
         val v2 = ConnectedPlaybackV2Client(
             databaseUrl = EchoFirebaseProject.realtimeDatabaseUrl,
             deviceId = deviceId,
-            label = "Echo for Windows",
+            label = desktopConnectedPlaybackDeviceLabel(liveStage),
             sessionProvider = {
                 check(google.state.value.email == expectedAccount) { "Account changed; reconnect connected playback" }
                 google.firebaseSession(EchoFirebaseProject.configuration()).also {

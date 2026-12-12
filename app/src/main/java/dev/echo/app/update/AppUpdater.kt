@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.echo.app.BuildConfig
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -62,6 +63,7 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
         }.build()
 
     suspend fun check(manual: Boolean): String? = mutex.withLock { withContext(Dispatchers.IO) {
+        if (BuildConfig.LIVE_STAGE) return@withContext if (manual) "Updates are unavailable in this test build." else null
         if (!manual) {
             if (apk.exists()) {
                 try {
@@ -105,6 +107,10 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
     } }
 
     suspend fun download(release: UpdateRelease) = mutex.withLock { withContext(Dispatchers.IO) {
+        if (BuildConfig.LIVE_STAGE) {
+            mutableStatus.value = UpdateStatus.Failed("Updates are unavailable in this test build.")
+            return@withContext
+        }
         val partial = File(directory, "incoming.apk")
         try {
             require(System.currentTimeMillis() >= preferences.getLong("retry_after", 0)) { "GitHub's request limit was reached. Please try again later." }
@@ -148,6 +154,7 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
     } }
 
     suspend fun installationIntent(): Intent = withContext(Dispatchers.IO) {
+        check(!BuildConfig.LIVE_STAGE) { "Updates are unavailable in this test build." }
         val ready = mutableStatus.value as? UpdateStatus.Ready ?: error("Download an update first")
         require(apk.isFile) { "Downloaded APK is missing; download it again" }
         verifyIdentity(archive(apk), ready.release.versionCode)

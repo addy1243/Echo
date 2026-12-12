@@ -65,8 +65,8 @@ def git(*args):
 
 def checked_archive(path, expected_hash, required_suffixes=()):
     content = path.read_bytes()
-    if path.name.endswith(".tar.gz"):
-        with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as check:
+    if path.name.endswith((".tar.gz", ".tar.xz")):
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:*") as check:
             names = [entry.name for entry in check.getmembers() if entry.isfile()]
             if not names:
                 raise ValueError(f"Empty source archive: {path.name}")
@@ -89,12 +89,22 @@ def source_name(value):
     return value
 
 
+def require_reviewed_native_sources(desktop_build):
+    if 'val vlcVersion = "3.0.24"' in desktop_build:
+        raise ValueError("VLC 3.0.24 plugin and dependency sources and notices have not been reviewed; desktop source packaging is blocked")
+
+
 def package(ref, runtime_inputs, source_inputs, output, desktop_runtime_inputs=None):
     if git("status", "--porcelain").strip():
         raise ValueError("Commit the reviewed source and notices before packaging a release")
     commit = git("rev-parse", "--verify", ref + "^{commit}").decode().strip()
     inventories = [("licenses/runtime/dependency-inventory.json", runtime_inputs)]
     if desktop_runtime_inputs is not None:
+        extra_path = "licenses/desktop-runtime/extra-source-inputs.json"
+        extra_bytes = git("show", commit + ":" + extra_path)
+        if json.loads(extra_bytes) != json.loads(Path(extra_path).read_bytes()):
+            raise ValueError("The source ref and additional native source metadata do not match")
+        require_reviewed_native_sources(git("show", commit + ":desktop/build.gradle.kts").decode())
         inventories.append(("licenses/desktop-runtime/dependency-inventory.json", desktop_runtime_inputs))
     components, artifacts, inventory_hashes = {}, {}, {}
     for inventory_path, inputs in inventories:
@@ -152,10 +162,6 @@ def package(ref, runtime_inputs, source_inputs, output, desktop_runtime_inputs=N
         checked_archive(archive, source["sha256"])
         selected.append({key: source[key] for key in ("coordinate", "file", "url", "sha256")})
         inventory_hashes[java_path] = hashlib.sha256(java_bytes).hexdigest()
-        extra_path = "licenses/desktop-runtime/extra-source-inputs.json"
-        extra_bytes = git("show", commit + ":" + extra_path)
-        if json.loads(extra_bytes) != json.loads(Path(extra_path).read_bytes()):
-            raise ValueError("The source ref and additional native source metadata do not match")
         for source in json.loads(extra_bytes):
             archive = source_inputs / source_name(source["file"])
             if not source["url"].startswith("https://"):
@@ -192,6 +198,13 @@ def package(ref, runtime_inputs, source_inputs, output, desktop_runtime_inputs=N
 
 
 def self_test():
+    require_reviewed_native_sources("dependencies { implementation(example) }")
+    try:
+        require_reviewed_native_sources('val vlcVersion = "3.0.24"')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an unreviewed VLC plugin and dependency inventory")
     for entries, expected in [({"META-INF/MANIFEST.MF": "empty"}, False), ({"pkg/Test.class": "bytecode"}, True)]:
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:
@@ -220,6 +233,21 @@ def self_test():
             pass
         else:
             raise AssertionError("Accepted placeholder source for runtime code")
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "source.tar.xz"
+        payload = b"int main(void) { return 0; }\n"
+        with tarfile.open(source, "w:xz") as archive:
+            entry = tarfile.TarInfo("src/main.c")
+            entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        assert checked_archive(source, digest, (".c",)) == digest
+        try:
+            checked_archive(source, "0" * 64)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted a source archive with a mismatched checksum")
     for name in ("../source.zip", "nested/source.zip", "nested\\source.zip", ""):
         try:
             source_name(name)

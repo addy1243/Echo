@@ -22,6 +22,40 @@ import org.junit.Test
 class ConnectedPlaybackTest {
     private val session = FirebaseSession("user_one", "owner@example.com", "synthetic-id-token", "synthetic-refresh-token", 9_999_999_999_999)
 
+    @Test fun idlePlayerPublishesPresenceAndDiscoversPeerWithoutStartingPlayback(): Unit = runBlocking {
+        val peer = JSONObject().put("label", "Laptop").put("sessionId", "remote-session")
+            .put("updatedAt", System.currentTimeMillis()).put("controlEnabled", true)
+            .put("player", JSONObject().put("isPlaying", false).put("positionMs", 0).put("durationMs", 0)
+                .put("trackRevision", "0").put("queueRevision", "0"))
+        val writes = mutableListOf<okhttp3.Request>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.method == "PUT") synchronized(writes) { writes += request }
+            val body = if (request.method == "GET" && request.url.encodedPath.endsWith("/devices.json"))
+                JSONObject().put("laptop", peer).toString() else "{}"
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
+        }.build()
+        val client = ConnectedPlaybackClient(
+            "https://echo-85da4-default-rtdb.asia-southeast1.firebasedatabase.app", "phone", "Phone", { session },
+            { ConnectedPlayerSnapshot(null, null, null, false, 0, 0, "0", "0") }, {}, http,
+        )
+        val job = launch { client.run() }
+        try {
+            val found = withTimeout(3_000) { client.state.first { it.devices.any { device -> device.id == "laptop" } } }
+            val remote = found.devices.single { it.id == "laptop" }
+            assertEquals("remote-session", remote.sessionId)
+            assertTrue(remote.controlEnabled)
+            assertEquals(null, remote.player.trackId)
+            val published = synchronized(writes) { writes.single { it.url.encodedPath.endsWith("/devices/phone.json") } }
+            assertEquals("synthetic-id-token", published.url.queryParameter("auth"))
+            val player = JSONObject(okio.Buffer().also { published.body!!.writeTo(it) }.readUtf8()).getJSONObject("player")
+            assertTrue(player.isNull("trackId"))
+            assertFalse(player.getBoolean("isPlaying"))
+            assertEquals(0L, player.getLong("positionMs"))
+        } finally { client.close(); job.cancelAndJoin() }
+    }
+
     @Test fun retriesInitialSessionFailureUntilPresencePublishes(): Unit = runBlocking {
         val attempts = AtomicInteger()
         val client = ConnectedPlaybackClient(

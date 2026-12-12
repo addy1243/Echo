@@ -1,0 +1,72 @@
+name: Windows VLC candidate
+
+on:
+  push:
+    branches: [fix/windows-bundled-vlc]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21.0.12.1+1'
+      - name: Locate WiX 3
+        shell: pwsh
+        run: |
+          $wixBin = Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14\bin'
+          if (-not (Test-Path (Join-Path $wixBin 'candle.exe'))) {
+            choco install wixtoolset --version=3.14.1 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path (Join-Path $wixBin 'candle.exe')) -or -not (Test-Path (Join-Path $wixBin 'light.exe'))) {
+            throw 'WiX 3 candle.exe and light.exe are required for jpackage.'
+          }
+          $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Provision prior published desktop client
+        shell: pwsh
+        run: ./scripts/provision_desktop_oauth.ps1 -Mode Provision
+      - name: Run desktop tests
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktop:test --no-daemon
+          if ($LASTEXITCODE -ne 0) {
+            $result = Get-ChildItem desktop/build/test-results/test/TEST-*DesktopAudioSourceLocalCacheTest*.xml -ErrorAction SilentlyContinue
+            if ($result) { Get-Content $result.FullName }
+            exit 1
+          }
+      - name: Build candidate MSI
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktop:createDistributable :desktop:packageMsi "-PdesktopJavaHome=$env:JAVA_HOME" --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify candidate MSI identity and staged VLC
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktop:msiCheck --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $image = 'desktop/build/compose/binaries/main/app/EchoMusic'
+          ./scripts/provision_desktop_oauth.ps1 -Mode VerifyImage -ImagePath $image
+          $dll = @(Get-ChildItem -Path $image -Filter libvlc.dll -File -Recurse)
+          $core = @(Get-ChildItem -Path $image -Filter libvlccore.dll -File -Recurse)
+          if ($dll.Count -ne 1 -or $core.Count -ne 1) { throw 'Application image is missing its private VLC DLLs.' }
+          $plugins = @(Get-ChildItem -Path $image -Directory -Filter plugins -Recurse | Where-Object { $_.Parent.FullName -eq $dll[0].Directory.FullName })
+          if ($dll.Count -ne 1 -or $core.Count -ne 1 -or $plugins.Count -ne 1) { throw 'Application image is missing its private VLC runtime.' }
+          $msi = Get-Item 'desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi'
+          (Get-FileHash $msi.FullName -Algorithm SHA256).Hash | Set-Content -Path 'desktop/build/compose/binaries/main/msi/SHA256.txt' -Encoding ascii
+      - name: Upload unpublished candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: Echo-Windows-VLC-candidate
+          path: |
+            desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi
+            desktop/build/compose/binaries/main/msi/SHA256.txt
+          if-no-files-found: error
+          retention-days: 7

@@ -15,6 +15,9 @@ import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal fun connectedPlaybackDeviceLabel(model: String, liveStage: Boolean): String =
+    if (liveStage) "Android Stage · ${model.take(28)}" else "Android · ${model.take(32)}"
+
 @Singleton
 class ConnectedPlaybackParticipationImpl @Inject constructor(
     @ApplicationContext context: Context,
@@ -37,7 +40,7 @@ class ConnectedPlaybackParticipationImpl @Inject constructor(
     @Volatile private var attachedBridge: dev.echo.core.connected.NativePlaybackBridgeV2? = null
     override val nativeBridge get() = attachedBridge
 
-    override fun label(): String = "Android · ${android.os.Build.MODEL.orEmpty().take(32)}"
+    override fun label(): String = connectedPlaybackDeviceLabel(android.os.Build.MODEL.orEmpty(), dev.echo.app.BuildConfig.LIVE_STAGE)
     override suspend fun existingSession(expectedEmail: String) = firebase.existingSession(expectedEmail)
     override fun updateLegacyState(state: ConnectedPlaybackState) { mutableLegacy.value = state }
     override fun updateV2State(state: ConnectedPlaybackV2State) { mutableV2.value = state }

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
@@ -178,6 +179,38 @@ class ConnectedPlayerUiTest {
                     vm.selectConnectedPlaybackTarget(if (previousTargetId == null) null else previousTarget)
                     vm.setConnectedPlaybackEnabled(previousEnabled)
                 }
+            }
+        }
+    }
+
+    @Test fun connectedIdlePlayerIsAvailableWithoutStartingPlayback() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var vm: EchoViewModel
+            scenario.onActivity { activity ->
+                assumeTrue("Dedicated emulator only", android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.MODEL.contains("sdk", true))
+                vm = ViewModelProvider(activity)[EchoViewModel::class.java]
+                assumeTrue("Use a signed-out emulator", vm.googleAccounts.email.value == null)
+            }
+            compose.waitUntil(5_000) { vm.controller != null }
+            scenario.onActivity {
+                check(requireNotNull(vm.controller).mediaItemCount == 0 && vm.current == null) { "Use an empty emulator queue" }
+                check(vm.connectedPlaybackState.value.devices.isEmpty()) { "Use an emulator without connected peers" }
+            }
+            try {
+                compose.onNodeWithTag("mini-player").assertDoesNotExist()
+                scenario.onActivity { vm.connectedPlaybackEnabled.value = true }
+                compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("mini-player").assertIsDisplayed() }.isSuccess }
+                compose.onNodeWithContentDescription("Play on This phone").assertIsNotEnabled()
+                compose.onNodeWithTag("mini-player").performClick()
+                compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("connected-devices-action").assertExists() }.isSuccess }
+                compose.onNodeWithTag("connected-devices-action").performScrollTo().performClick()
+                compose.onNodeWithText("No other Echo players are currently visible.").performScrollTo().assertIsDisplayed()
+                scenario.onActivity {
+                    assertTrue(requireNotNull(vm.controller).mediaItemCount == 0)
+                    assertFalse(requireNotNull(vm.controller).isPlaying)
+                }
+            } finally {
+                scenario.onActivity { vm.connectedPlaybackEnabled.value = false }
             }
         }
     }
