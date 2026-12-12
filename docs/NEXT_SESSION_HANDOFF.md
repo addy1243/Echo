@@ -3,6 +3,7 @@
 Start here. Read only the targeted section of [IMP.md](IMP.md), [ARCHITECTURE.md](ARCHITECTURE.md), or [SKILL.md](../.agents/skills/echo-windows-shipping/SKILL.md) if you touch that subsystem.
 
 ## Current State
+- [Live Stage 0.2.14](https://github.com/addy1243/Echo/actions/runs/48995043744) includes the video recovery fix on `fix/desktop-video-open`. Artifact expires December 19. Confirm affected recording on Windows. Earlier production candidate predates this fix.
 - PRs #5, #3 and #6 merged. Playback changes on `fix/continuous-desktop-audio` are separate from main. Build commit `6e0ad9e` adds only candidate workflow triggers and a Stage version override. [Stage 0.2.13](https://github.com/addy1243/Echo/actions/runs/48943000364) uses isolated storage. [Windows 0.2.11](https://github.com/addy1243/Echo/actions/runs/48943000390) uses the production upgrade identity. Both are unpublished.
 - Test repeated Show Video, return to artwork, screensaver, pause/seek and skip during loading on Stage. Confirm uninterrupted audio and lip sync. Keep the source packager gate until exact VLC dependency mapping and notices are reviewed. Verify interactive production upgrade, preserved data and fresh-profile sign-in.
 - **Branch / Release:** `fix/device-startup-pr3` carries `v0.2.11` (`85b68af`, published at [v0.2.11](https://github.com/addy1243/Echo/releases/tag/v0.2.11) with Android `0.2.11/code21` `dev.echo.music.v2` + Android-only `EchoMusic-21-source.zip` + mirrored Windows `0.2.10` from `v0.2.9.1`). Release record: [docs/releases/0.2.11.md](releases/0.2.11.md).
