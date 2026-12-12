@@ -4,8 +4,8 @@ Keep the **three latest** completed sessions only (concise bullets: Changed, Ver
 
 ## 2026-12-13 — Windows production source review
 - **Changed** — Bundled VLC notices and added pinned checks for source inputs and runtime inventory.
-- **Verified** — Matched 362 debug links and validated 108 contrib source inputs. The production candidate passed desktop tests and MSI checks before the notice update.
-- **Next** — Verify final production assets, update discovery and physical Windows upgrade.
+- **Verified** — Matched 362 debug links and validated 108 contrib source inputs. Published [Windows 0.2.11](releases/0.2.11.1.md) after desktop tests and MSI validation. All public assets matched. The 0.2.10 baseline discovered and validated the public installer.
+- **Next** — Verify physical Windows upgrade.
 
 ## 2026-12-12 — Desktop video open recovery
 - **Changed** — Retry eligible VLC video open failures once using fresh same-recording streams and a new silent video player. Keep audio running and remember successful recovery for the playback generation.
