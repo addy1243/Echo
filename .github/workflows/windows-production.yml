@@ -74,6 +74,8 @@ jobs:
         run: |
           $image = 'desktop/build/compose/binaries/main/app/EchoMusic'
           $runtime = (Get-ChildItem $image -File -Filter libvlc.dll -Recurse).Directory.FullName
+          python -c "import sys,json,hashlib,pathlib,zipfile; root=pathlib.Path(sys.argv[1]); rows=json.loads(zipfile.ZipFile('licenses/desktop-runtime/VLC-NOTICES.zip').read('windows-components.json'))['modules']; sys.exit(any(hashlib.sha256((root/r['path']).read_bytes()).hexdigest()!=r['sha256'] for r in rows))" "$runtime"
+          if ($LASTEXITCODE) { throw "Runtime binary mismatch" }
           $plugins = (Get-Content licenses/desktop-runtime/vlc-3.0.24-windows-plugins.json -Raw | ConvertFrom-Json).files
           if (@(Get-ChildItem "$runtime/plugins" -Recurse -File).Count -ne $plugins.Count) { throw "Unexpected plugin count" }
           foreach ($item in $plugins) {
@@ -81,6 +83,8 @@ jobs:
           }
           $jar = @(Get-ChildItem "$image/app" -Filter '*.jar' | Where-Object { (jar tf $_.FullName) -contains 'desktop-runtime/VLC-NOTICES.zip' })
           if ($jar.Count -ne 1) { throw "Missing bundled VLC notices" }
+          python -c "import sys,zipfile,pathlib; sys.exit(zipfile.ZipFile(sys.argv[1]).read('desktop-runtime/VLC-NOTICES.zip') != pathlib.Path('licenses/desktop-runtime/VLC-NOTICES.zip').read_bytes())" $jar[0].FullName
+          if ($LASTEXITCODE) { throw "Bundled notices changed" }
           $out = 'desktop/build/compose/binaries/main/msi'
           $source = 'EchoMusic-source-0.2.11.1.zip'
           python -B scripts/package_corresponding_source.py --self-test

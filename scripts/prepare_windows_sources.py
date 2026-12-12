@@ -61,10 +61,11 @@ def restore():
 if __name__ == '__main__':
     root.mkdir(parents=True, exist_ok=True)
     inputs = json.loads((metadata/'vlc-contrib.json').read_bytes())
-    vlc = next(x for x in json.loads((metadata/'extra-source-inputs.json').read_bytes())
-               if x['coordinate'] == 'org.videolan:vlc:3.0.24')
+    additional = [x for x in json.loads((metadata/'extra-source-inputs.json').read_bytes())
+               if x['coordinate'] in ('org.videolan:vlc:3.0.24', 'org.gnu:gcc:6.4.0')]
     with ThreadPoolExecutor(max_workers=5) as pool:
-        jobs = [pool.submit(restore), pool.submit(fetch, dict(vlc, urls=[vlc['url']]))]
+        jobs = [pool.submit(restore)]
+        jobs.extend(pool.submit(fetch, dict(x, urls=[x['url']])) for x in additional)
         jobs.extend(pool.submit(fetch, item) for item in inputs)
         errors = [str(job.exception()) for job in jobs if job.exception()]
         if errors:

@@ -93,7 +93,7 @@ REVIEWED_VLC = {
     "VLC-NOTICES.zip": "2213aad149be50a47e4b812a1e6a11b670c9177916ee3ba88316c04424965d4b",
     "vlc-contrib.json": "d77342747d0990ad7bc771c3e4b2c065a0f5eb87b21d8077f45a82924dbbb4b4",
     "vlc-3.0.24-windows-plugins.json": "4d10f6257d0e7ee9dd96d55e2bf8f886f8c22eb17ee82806e0494940f477e69f",
-    "extra-source-inputs.json": "160269cc46923d0ca1bcae053925c8fec92e9697a19d79446584219a453a56fb",
+    "extra-source-inputs.json": "6c08a2a6c7a54ef34eb2ba8fe6159cd55ec0b6bbc66b48f8d3767bf96237223f",
 }
 
 
@@ -251,6 +251,16 @@ def self_test():
         pass
     else:
         raise AssertionError("Accepted an unreviewed VLC plugin and dependency inventory")
+    if Path("licenses/desktop-runtime/VLC-NOTICES.zip").exists():
+        build = git("show", "HEAD:desktop/build.gradle.kts").decode()
+        require_reviewed_native_sources(build, "HEAD")
+        for key in ("vlcVersion", "vlcSha256"):
+            try:
+                require_reviewed_native_sources(build.replace(key, "changed"), "HEAD")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted an unreviewed VLC pin")
     for entries, expected in [({"META-INF/MANIFEST.MF": "empty"}, False), ({"pkg/Test.class": "bytecode"}, True)]:
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:

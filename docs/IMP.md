@@ -6,7 +6,7 @@ Updated 2026-12-12. Search by `###` heading rather than reading the whole file. 
 
 - **Published baseline:** Android `0.2.11/code21` (`dev.echo.music.v2`, [v0.2.11](releases/0.2.11.md), `85b68af572170e76188cbf011c3981856828058b`, alongside legacy `0.2.9/code20` `dev.echo.music`), Windows `0.2.10` ([v0.2.9.1](releases/0.2.9.1.md), `1497ca936e828a75b4eaeb6f53166b31b2b1d41c`, also mirrored in `v0.2.11`). Prior tags/assets are immutable.
 - **Merged PR #3 target (unpublished):** Windows `0.2.11` with private 64-bit VLC 3.0.24 runtime (and `liveStage` test variants).
-- **Release gates open:** Post-fix pre-sync paired presence on `dev.echo.music.v2`, VLC 3.0.24 plugin/dependency corresponding source & notices (`licenses/desktop-runtime/vlc-3.0.24-windows-plugins.json` + `require_reviewed_native_sources`), and Windows interactive MSI install/upgrade/data preservation + fresh-profile sign-in.
+- **Release gates open:** Post-fix pre-sync paired presence on `dev.echo.music.v2`, production source and MSI verification ([VLC review](../licenses/desktop-runtime/VLC-REVIEW.md)), and Windows interactive MSI install/upgrade/data preservation + fresh-profile sign-in.
 - **Mixed checkout rule:** Inspect `git status` and diff before editing; never blanket-stage, reset, commit, or publish without authorization.
 
 ## User data, identity & security

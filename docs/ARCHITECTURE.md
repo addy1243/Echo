@@ -2,6 +2,10 @@
 
 Search by `###` heading rather than reading the whole file. Requirements & invariants: [IMP.md](IMP.md).
 
+### Windows release verification
+
+The Windows production workflow restores hash-pinned sources and resolves runtime inputs on Windows. The source packager binds the VLC archive, module inventory, notices and source manifest to the release commit. See [VLC review](../licenses/desktop-runtime/VLC-REVIEW.md). Production update discovery scans stable release assets by MSI version independently of Android tags.
+
 ## Module ownership & build topology
 
 - **core:** Platform-independent domain models and contracts (`Track`, `ConnectedSessionV2`, etc.). No Android, provider, persistence, or UI dependencies.
