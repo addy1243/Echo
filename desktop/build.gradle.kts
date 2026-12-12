@@ -147,7 +147,7 @@ compose.desktop {
             appResourcesRootDir.set(vlcResources)
             targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
             packageName = if (stageInstaller) "EchoMusicStageLive" else "EchoMusic"
-            packageVersion = "0.2.11"
+            packageVersion = if (stageInstaller) "0.2.13" else "0.2.11"
             windows {
                 iconFile.set(project.file("resources/echo.ico"))
                 installationPath = if (stageInstaller) "EchoMusicStageLiveDesktop" else "EchoMusicDesktop"

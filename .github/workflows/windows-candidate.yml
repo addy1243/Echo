@@ -2,7 +2,7 @@ name: Windows VLC candidate
 
 on:
   push:
-    branches: [fix/windows-bundled-vlc]
+    branches: [stage/continuous-audio-0.2.13]
   workflow_dispatch:
 
 permissions:
