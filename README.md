@@ -1,6 +1,6 @@
 # Echo Music
 
-Download [Echo 0.2.7 for Android or Windows](https://github.com/addy1243/Echo/releases/tag/v0.2.7). The [release record](docs/releases/0.2.7.md) lists the artifacts and verification.
+Download [Echo v0.2.11](https://github.com/addy1243/Echo/releases/tag/v0.2.11): Android 0.2.11 and Windows 0.2.10. See the [release record](docs/releases/0.2.11.md) for migration instructions and verification.
 
 Echo 0.2.4 adds public YouTube playlist-title search and public playlist-link preview/import on Android and Windows. Search results open the existing preview-and-confirm flow; capped or partial results are identified before import. Spotify imports remain public-link or playlist-file based, without Spotify title search, audio or automatic sync. See [integration details](docs/INTEGRATIONS.md).
 
@@ -10,7 +10,7 @@ The Android app uses Media3 and supports a local library, playlists, queues, sea
 
 Echo Music's original source is licensed under GPL-3.0-or-later; see [LICENSE](LICENSE), [COPYING](COPYING) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party terms and matching source. Settings → Licenses & source displays the packaged notices.
 
-## 0.2.4 — Android code15 and Windows 0.2.4 — published 2026-11-03
+## Historical release: 0.2.4 — published 2026-11-03
 
 [Release page](https://github.com/addy1243/Echo/releases/tag/v0.2.4) · [Android APK](https://github.com/addy1243/Echo/releases/download/v0.2.4/EchoMusic-15.apk) · [Windows installer](https://github.com/addy1243/Echo/releases/download/v0.2.4/EchoMusic-Windows-x64-0.2.4.msi) · [Full corresponding source](https://github.com/addy1243/Echo/releases/download/v0.2.4/EchoMusic-15-source.zip) · [Checksums](https://github.com/addy1243/Echo/releases/download/v0.2.4/SHA256SUMS) · [Release record](docs/releases/0.2.4.md)
 

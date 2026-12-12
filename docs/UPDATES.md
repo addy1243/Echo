@@ -1,9 +1,6 @@
 # GitHub updates
 
-The current public release is Android **0.2.4/code15** and Windows **0.2.4**. Anonymous release metadata and all four asset sizes/SHA-256 digests were verified; see [the release record](releases/0.2.4.md). The previous release is [0.2.3](https://github.com/addy1243/Echo/releases/tag/v0.2.3), from code14; see [its release record](releases/0.2.3.md) and the [Windows update contract](DESKTOP_UPDATES.md).
-
-
-Previous stable release: [Echo Music 0.2.3 / code14](https://github.com/addy1243/Echo/releases/tag/v0.2.3), with same-key `EchoMusic-14.apk` and exact corresponding source at commit `8e114f7738f43ba6fe31f06bd11493a406b354bf`. See [the 0.2.3 release record](releases/0.2.3.md).
+The current published release is [v0.2.11](releases/0.2.11.md): Android **0.2.11/code21** and Windows **0.2.10**. Android 0.2.9 cannot update in place to the new package and signing identity; follow the side-by-side migration instructions in the release record. See also the [Windows update contract](DESKTOP_UPDATES.md).
 
 Echo checks the latest published stable release from `addy1243/Echo` once per 24 hours at startup. Settings → Check for updates checks immediately. No notification is shown when there is no newer compatible asset. Drafts and prereleases are ignored. A public repository is required; no GitHub token or client secret is included in the APK.
 
