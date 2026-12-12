@@ -2,7 +2,7 @@ name: Windows Stage candidate
 
 on:
   push:
-    branches: [fix/windows-bundled-vlc]
+    branches: [stage/desktop-playback-0.2.12]
   workflow_dispatch:
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
       - name: Verify Stage identity, location, entry point and VLC
         shell: powershell
         run: |
-          $msi = (Resolve-Path 'desktop/build/compose/binaries/main/msi/EchoMusicStageLive-0.2.11.msi').Path
+          $msi = (Resolve-Path 'desktop/build/compose/binaries/main/msi/EchoMusicStageLive-0.2.12.msi').Path
           $installer = New-Object -ComObject WindowsInstaller.Installer
           $database = $installer.OpenDatabase($msi, 0)
           function Property([string]$name) {
@@ -59,7 +59,7 @@ jobs:
           $upgrade = Property 'UpgradeCode'
           $template = $database.SummaryInformation(0).Property(7)
           if ([string]::IsNullOrWhiteSpace($template)) { throw 'Missing MSI architecture template.' }
-          if ($product -ne 'EchoMusicStageLive' -or $version -ne '0.2.11' -or
+          if ($product -ne 'EchoMusicStageLive' -or $version -ne '0.2.12' -or
               $upgrade.Trim('{}') -ne '7AA1A882-8A82-4D8F-A22C-D1F8BBF21ABA' -or
               $template.Split(';')[0] -ne 'x64') {
             throw 'Stage MSI identity or architecture is incorrect.'
@@ -83,7 +83,7 @@ jobs:
         with:
           name: Echo-Windows-LiveStage-candidate
           path: |
-            desktop/build/compose/binaries/main/msi/EchoMusicStageLive-0.2.11.msi
+            desktop/build/compose/binaries/main/msi/EchoMusicStageLive-0.2.12.msi
             desktop/build/compose/binaries/main/msi/SHA256-Stage.txt
           if-no-files-found: error
           retention-days: 7
