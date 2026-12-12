@@ -1,0 +1,31 @@
+name: VLC source audit
+on:
+  push:
+    branches: [release/windows-vlc-review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  symbols:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare release debug links and review linked sources
+        run: |
+          set -euo pipefail
+          mkdir -p build/vlc-review
+          cd build/vlc-review
+          base=https://download.videolan.org/pub/videolan/vlc/3.0.24/win64
+          for file in vlc-3.0.24-win64.zip vlc-3.0.24-win64-debugsym.7z vlc-3.0.24-win64-debugsym.7z.sha256; do
+            curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "$base/$file" -o "$file"
+          done
+          sha256sum -c vlc-3.0.24-win64-debugsym.7z.sha256
+          7z x -osymbols vlc-3.0.24-win64-debugsym.7z >/dev/null
+          cd ../..
+          python3 scripts/verify_vlc_symbols.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vlc-link-review
+          path: build/vlc-review/linked-sources.json
+          if-no-files-found: error
