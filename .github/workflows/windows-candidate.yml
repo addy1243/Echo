@@ -2,7 +2,7 @@ name: Windows VLC candidate
 
 on:
   push:
-    branches: [fix/windows-bundled-vlc]
+    branches: [release/windows-0.2.11-video-recovery]
   workflow_dispatch:
 
 permissions:
@@ -60,13 +60,18 @@ jobs:
           $plugins = @(Get-ChildItem -Path $image -Directory -Filter plugins -Recurse | Where-Object { $_.Parent.FullName -eq $dll[0].Directory.FullName })
           if ($dll.Count -ne 1 -or $core.Count -ne 1 -or $plugins.Count -ne 1) { throw 'Application image is missing its private VLC runtime.' }
           $msi = Get-Item 'desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi'
-          (Get-FileHash $msi.FullName -Algorithm SHA256).Hash | Set-Content -Path 'desktop/build/compose/binaries/main/msi/SHA256.txt' -Encoding ascii
+          $asset = 'EchoMusic-Windows-x64-0.2.11.msi'
+          if ($msi.Length -le 0 -or $msi.Length -gt 512MB) { throw 'Unexpected installer size' }
+          $digest = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Rename-Item -LiteralPath $msi.FullName -NewName $asset
+          "$digest  $asset" | Set-Content -Path 'desktop/build/compose/binaries/main/msi/SHA256SUMS' -Encoding ascii
+          Write-Host "Verified MSI SHA256 $digest for $asset"
       - name: Upload unpublished candidate
         uses: actions/upload-artifact@v4
         with:
           name: Echo-Windows-VLC-candidate
           path: |
-            desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi
-            desktop/build/compose/binaries/main/msi/SHA256.txt
+            desktop/build/compose/binaries/main/msi/EchoMusic-Windows-x64-0.2.11.msi
+            desktop/build/compose/binaries/main/msi/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
