@@ -2,7 +2,7 @@ name: Windows production verification
 
 on:
   push:
-    branches: [release/windows-production-0.2.11]
+    branches: [release/windows-production-0.2.12]
   workflow_dispatch:
 
 permissions:
@@ -62,8 +62,8 @@ jobs:
           if ($dll.Count -ne 1 -or $core.Count -ne 1) { throw 'Application image is missing its private VLC DLLs.' }
           $plugins = @(Get-ChildItem -Path $image -Directory -Filter plugins -Recurse | Where-Object { $_.Parent.FullName -eq $dll[0].Directory.FullName })
           if ($dll.Count -ne 1 -or $core.Count -ne 1 -or $plugins.Count -ne 1) { throw 'Application image is missing its private VLC runtime.' }
-          $msi = Get-Item 'desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi'
-          $asset = 'EchoMusic-Windows-x64-0.2.11.msi'
+          $msi = Get-Item 'desktop/build/compose/binaries/main/msi/EchoMusic-0.2.12.msi'
+          $asset = 'EchoMusic-Windows-x64-0.2.12.msi'
           if ($msi.Length -le 0 -or $msi.Length -gt 512MB) { throw 'Unexpected installer size' }
           $digest = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           Rename-Item -LiteralPath $msi.FullName -NewName $asset
@@ -86,7 +86,7 @@ jobs:
           python -c "import sys,zipfile,pathlib; sys.exit(zipfile.ZipFile(sys.argv[1]).read('desktop-runtime/VLC-NOTICES.zip') != pathlib.Path('licenses/desktop-runtime/VLC-NOTICES.zip').read_bytes())" $jar[0].FullName
           if ($LASTEXITCODE) { throw "Bundled notices changed" }
           $out = 'desktop/build/compose/binaries/main/msi'
-          $source = 'EchoMusic-source-0.2.11.1.zip'
+          $source = 'EchoMusic-source-0.2.12.zip'
           python -B scripts/package_corresponding_source.py --self-test
           if ($LASTEXITCODE) { exit 1 }
           python -B scripts/package_corresponding_source.py --ref HEAD --desktop-runtime-inputs build/desktop-runtime-license-inputs.json --output "$out/$source"
@@ -98,8 +98,8 @@ jobs:
         with:
           name: Echo-Windows-VLC-candidate
           path: |
-            desktop/build/compose/binaries/main/msi/EchoMusic-Windows-x64-0.2.11.msi
+            desktop/build/compose/binaries/main/msi/EchoMusic-Windows-x64-0.2.12.msi
             desktop/build/compose/binaries/main/msi/SHA256SUMS
-            desktop/build/compose/binaries/main/msi/EchoMusic-source-0.2.11.1.zip
+            desktop/build/compose/binaries/main/msi/EchoMusic-source-0.2.12.zip
           if-no-files-found: error
           retention-days: 7
