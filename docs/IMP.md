@@ -1,10 +1,10 @@
 # Echo project requirements and invariants
 
-Updated 2026-12-13. Search by `###` heading rather than reading the whole file. Current state: [LOGS.md](LOGS.md) · Design: [ARCHITECTURE.md](ARCHITECTURE.md).
+Updated 2026-12-16. Search by `###` heading rather than reading the whole file. Current state: [LOGS.md](LOGS.md) · Design: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Current release & active work
 
-- **Published baseline:** Android `0.2.11/code21` (`dev.echo.music.v2`, [v0.2.11](releases/0.2.11.md), `85b68af572170e76188cbf011c3981856828058b`, alongside legacy `0.2.9/code20` `dev.echo.music`), Windows `0.2.11` ([v0.2.11.1](releases/0.2.11.1.md)) with bundled VLC 3.0.24. The [combined Latest release](https://github.com/addy1243/Echo/releases/tag/v0.2.11.2) mirrors both 0.2.11 installers with their respective sources. Prior tags/assets are immutable.
+- **Published baseline:** Android `0.2.11/code21` (`dev.echo.music.v2`, [v0.2.11](releases/0.2.11.md), `85b68af572170e76188cbf011c3981856828058b`, alongside legacy `0.2.9/code20` `dev.echo.music`), Windows `0.2.12` ([v0.2.12](releases/0.2.12.md)) with bundled VLC 3.0.24. The [combined Latest release](https://github.com/addy1243/Echo/releases/tag/v0.2.12) includes both installers with their respective sources. Prior tags/assets are immutable.
 - **Release gates open:** Post-fix pre-sync paired presence on `dev.echo.music.v2`, and Windows interactive MSI install/upgrade/data preservation + fresh-profile sign-in.
 - **Mixed checkout rule:** Inspect `git status` and diff before editing; never blanket-stage, reset, commit, or publish without authorization.
 

@@ -4,7 +4,7 @@ Search by `###` heading rather than reading the whole file. Requirements & invar
 
 ### Windows release verification
 
-The Windows production workflow restores hash-pinned sources and resolves runtime inputs on Windows. The source packager binds the VLC archive, module inventory, notices and source manifest to the release commit. See [VLC review](../licenses/desktop-runtime/VLC-REVIEW.md). Production update discovery scans stable release assets by MSI version independently of Android tags. Android code 21 checks only Latest. Keep both current installers and both corresponding source packages on Latest. Each client compares the asset version to its own installed version.
+The Windows production workflow restores hash-pinned sources and resolves runtime inputs on Windows. The source packager binds the VLC archive, module inventory, notices and source manifest to the release commit. See [VLC review](../licenses/desktop-runtime/VLC-REVIEW.md). Production update discovery scans stable release assets by MSI version independently of Android tags. Android code 21 checks only Latest. Keep both current installers and both corresponding source packages on Latest. Each client compares the asset version to its own installed version. Windows skips equal versions even when the GitHub tag changes. Advance both DESKTOP_VERSION and the MSI package version beyond installed production candidates.
 
 ## Module ownership & build topology
 
