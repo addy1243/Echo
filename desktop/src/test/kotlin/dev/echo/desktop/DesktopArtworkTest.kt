@@ -1,10 +1,32 @@
 package dev.echo.desktop
 
+import dev.echo.core.Track
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
 
 class DesktopArtworkTest {
+    @Test fun musicCoversScaleByPreviewLatencyWithoutChangingImageIdentity() {
+        val base = "https://lh3.googleusercontent.com/cover"
+        val uri = "$base=w226-h226-l90-rj?x=1"
+        assertEquals("$base=w3840-h3840-l90-rj?x=1", upgradedArtworkUrl(uri, 120))
+        assertEquals("$base=w1024-h1024-l90-rj?x=1", upgradedArtworkUrl(uri, 800))
+        assertNull(upgradedArtworkUrl(uri, 1600))
+        assertNull(upgradedArtworkUrl("$base?x==w200-h200", 120))
+        assertNull(upgradedArtworkUrl("https://untrusted.example/a=w200-h200", 120))
+    }
+
+    @Test fun videoArtworkStaysOnTheCurrentRecording() {
+        val track = Track("youtube:abcdefghijk", "Song", "Artist", provider = "youtube")
+        val preview = "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"
+        val max = "https://i.ytimg.com/vi/abcdefghijk/maxresdefault.jpg"
+        assertEquals(preview, youtubeArtworkPreview(track))
+        assertEquals(preview, youtubeArtworkPreview(track.copy(artworkUri = preview.replace("abcdefghijk", "12345678901"))))
+        assertEquals(max, upgradedArtworkUrl(preview, 300))
+        assertNull(upgradedArtworkUrl(max, 300))
+        assertNull(youtubeArtworkPreview(track.copy(id = "youtube:invalid")))
+    }
+
     @Test fun onlyTrustedHttpsArtworkHostsAreAllowed() {
         assertTrue(trustedDesktopArtworkUrl("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"))
         assertTrue(trustedDesktopArtworkUrl("https://lh3.googleusercontent.com/image"))

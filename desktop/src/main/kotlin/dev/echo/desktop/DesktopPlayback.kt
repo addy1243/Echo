@@ -23,6 +23,7 @@ import dev.echo.core.connected.validateTransferQueue
 import dev.echo.data.firebase.ConnectedPlaybackAction
 import dev.echo.data.firebase.ConnectedPlaybackCommand
 import dev.echo.data.provider.YouTubeProvider
+import dev.echo.data.provider.YouTubeRequestException
 import java.awt.Canvas
 import java.io.Closeable
 import java.io.File
@@ -48,6 +49,10 @@ internal fun desktopPlaybackRetryDelayMs(attempt: Int): Long = when (attempt) {
     else -> minOf(60_000L, 6_000L * (1L shl (attempt - 3).coerceIn(0, 10)))
 }
 
+internal fun desktopHandoffPosition(state: DesktopPlaybackState, nativeMs: Long, revision: Long): Long =
+    if (state.playing && state.transportRevision == revision && nativeMs >= 0) nativeMs
+    else state.positionMs.coerceAtLeast(0)
+
 internal fun desktopVideoSwitchSnapshotMatches(state: DesktopPlaybackState, trackId: String, occurrence: Long,
     transportRevision: Long? = null): Boolean = state.current?.id == trackId && state.occurrence == occurrence &&
     (transportRevision == null || state.transportRevision == transportRevision)
@@ -62,11 +67,15 @@ internal fun desktopLocalVideoEligible(stagingMode: Boolean, stageLiveLocal: Boo
 
 internal fun desktopAudioOnlyMediaOptions(): List<String> = listOf(":no-video")
 
-internal fun desktopVideoSwitchError(currentError: String?, recoveringVideoFailure: Boolean): String? =
-    if (recoveringVideoFailure) currentError else null
+// Never open another audio output, even for muxed YouTube fallback streams.
+internal fun desktopSilentVideoOptions(forceDemux: Boolean): List<String> =
+    if (forceDemux) listOf(":no-audio", ":demux=avformat") else listOf(":no-audio")
 
-internal fun desktopHasSelectedAudioTrack(trackId: Int, tracks: List<uk.co.caprica.vlcj.player.base.TrackDescription>): Boolean =
-    trackId >= 0 && tracks.any { it.id() == trackId }
+internal fun canRetryVideoOpen(current: Boolean, responseCode: Int?): Boolean =
+    current && (responseCode == null || responseCode == 403 || responseCode == 410)
+
+internal fun desktopVideoNeedsCorrection(audioMs: Long, videoMs: Long, sinceSeekMs: Long): Boolean =
+    audioMs >= 0 && videoMs >= 0 && sinceSeekMs >= 1500 && kotlin.math.abs(audioMs - videoMs) > 400
 
 internal fun desktopPlaybackIsActive(state: DesktopPlaybackState): Boolean = state.playing || state.retrying
 
@@ -380,21 +389,20 @@ class DesktopPlayback internal constructor(
     private val mutableState = MutableStateFlow(DesktopPlaybackState())
     val state: StateFlow<DesktopPlaybackState> = mutableState
     private var factory: MediaPlayerFactory? = null
+    private var videoPreparation: Job? = null
     private var player: MediaPlayer? = null
     private var source: DesktopAudioSource? = null
     private var currentAudioUri: String? = null
     private var cachedLease: CachedStageFile? = null
     private var videoSource: DesktopAudioSource? = null
-    private var videoRelayCandidate: DesktopAudioSource? = null
     private var cachedVideoLease: CachedStageVideo? = null
     private var videoLocator: String? = null
-    private var videoRequiresAudioSlave = false
+    private var forceVideoDemux = false
+    private var compatibleVideoGeneration: Long? = null
+    private var videoPlayer: MediaPlayer? = null
+    private var videoSeekAt = TimeSource.Monotonic.markNow()
     val videoCanvas = Canvas()
-    private var videoSurface: uk.co.caprica.vlcj.player.embedded.videosurface.VideoSurface? = null
     private var boundVideoCanvas: Canvas? = null
-    private var videoCanvasHandoffId = 0L
-    @Volatile private var switchingVideoGeneration: Long? = null
-    private var videoPlaybackFailedGeneration: Long? = null
     private data class NativeSlot(val player: MediaPlayer?, val source: DesktopAudioSource?, val state: DesktopPlaybackState,
         val cachedLease: CachedStageFile? = null, val audioUri: String? = null)
     private data class PreparedTransfer(
@@ -445,6 +453,10 @@ class DesktopPlayback internal constructor(
     internal val stageBufferStatus: StateFlow<StageBufferStatus> = mutableStageBufferStatus
 
     init {
+        // Load the bundled runtime on the audio thread while the library UI starts.
+        if (stageVideoEnabled && System.getProperty("compose.application.resources.dir") != null) {
+            scope.launch { runCatching { playbackFactory() } } // Retry on play so failures reach the normal error UI.
+        }
         mutableState.value = mutableState.value.copy(displacedMoveOperationId =
             runCatching { recovery.latestMoveOperationId() }.getOrNull())
         stageMediaCache?.let { cache ->
@@ -511,7 +523,7 @@ class DesktopPlayback internal constructor(
                         val localAudio = currentAudioUri != null && (source == null || source?.isFullyLocal == true)
                         val localVideo = cachedVideoLease != null && videoSource == null || videoSource?.isFullyLocal == true
                         val suspendSpeculation = shouldSuspendStageSpeculation(playback, wantsPlaying,
-                            localAudio, localVideo, videoRequiresAudioSlave)
+                            localAudio, localVideo, videoNeedsAudio = true)
                         val plan = StagePreparationPlan(fence, eligible, inLocalWindow, window, order,
                             stageBufferPositions(playback), stageVideoPreparationPriority, version,
                             videoCachingEnabled = stageVideoCachingEnabled, speculationEnabled = !suspendSpeculation)
@@ -813,6 +825,7 @@ class DesktopPlayback internal constructor(
         }
         if (oldPlayer != null && oldPlayer !== prior.player) oldPlayer.release()
         if (oldSource != null && oldSource !== prior.source && oldSource !== stage.source) oldSource.close()
+        videoPreparation?.cancel()
         load?.cancel()
         val ticket = ++generation
         player = stage.player
@@ -976,6 +989,8 @@ class DesktopPlayback internal constructor(
     }
 
     private suspend fun restoreSlotPaused(backup: NativeSlot): EngineObservation {
+        videoPreparation?.cancel()
+        releaseVideo()
         val currentPlayer = player
         val currentSource = source
         val currentLease = cachedLease
@@ -984,7 +999,6 @@ class DesktopPlayback internal constructor(
         if (currentLease !== backup.cachedLease) currentLease?.close()
         load?.cancel()
         generation++
-        videoPlaybackFailedGeneration = null
         val nextQueueRevision = state.value.queueRevision + 1
         val nextTransportRevision = state.value.transportRevision + 1
         player = backup.player
@@ -1027,24 +1041,14 @@ class DesktopPlayback internal constructor(
         }
     }
 
-    // VLC's default demux can resume a video-only stream at an earlier fragment after seeking.
-    private fun videoMediaOptions(audioSlaveUri: String?): List<String> =
-        if (audioSlaveUri == null) emptyList() else listOf(":input-slave=$audioSlaveUri", ":demux=avformat")
-
     private fun mediaMrlMatches(actual: String?, requested: String): Boolean =
         actual == requested || runCatching { File(requested).toURI().toString() == actual }.getOrDefault(false) ||
             runCatching {
                 actual?.let { java.net.URI(it).scheme == "file" && File(java.net.URI(it)).canonicalFile == File(requested).canonicalFile } == true
             }.getOrDefault(false)
 
-    private suspend fun playNativePaused(
-        native: MediaPlayer,
-        uri: String,
-        options: List<String> = desktopAudioOnlyMediaOptions(),
-        requireAudioTrack: Boolean = false,
-        startPositionMs: Long = 0,
-        isCurrent: () -> Boolean = { true },
-    ) {
+    private suspend fun openSilentVideo(native: MediaPlayer, uri: String, forceDemux: Boolean, startPositionMs: Long) {
+        val options = desktopSilentVideoOptions(forceDemux)
         val ready = CompletableDeferred<Boolean>()
         val listener = object : MediaPlayerEventAdapter() {
             override fun paused(mediaPlayer: MediaPlayer) {
@@ -1061,17 +1065,6 @@ class DesktopPlayback internal constructor(
             val opened = try { withTimeout(20_000) { ready.await() } }
             catch (timeout: TimeoutCancellationException) { throw IllegalStateException("VLC timed out opening this media stream", timeout) }
             check(opened) { "VLC could not open this media stream" }
-            if (requireAudioTrack) try {
-                withTimeout(4_000) {
-                    while (true) {
-                        check(isCurrent()) { "Playback changed before VLC selected an audio track" }
-                        if (desktopHasSelectedAudioTrack(native.audio().track(), native.audio().trackDescriptions())) break
-                        delay(50)
-                    }
-                }
-            } catch (timeout: TimeoutCancellationException) {
-                throw IllegalStateException("VLC did not select an audio track", timeout)
-            }
         } finally { native.events().removeMediaPlayerEventListener(listener) }
     }
 
@@ -1098,19 +1091,16 @@ class DesktopPlayback internal constructor(
                 previousOfflineOnly = settings.offlineOnly
                 stagePreparationVersion.value++
                 if (settings.offlineOnly) state.value.current?.id?.let { id ->
+                    hideVideo()
                     stageMediaCache?.cancelStreamCapture(id)
                     stageVideoCache?.cancelStreamCapture(id)
                 }
             }
             if (stopDesktopPlaybackForOffline(settings.offlineOnly, remoteActive, cachedLease != null)) {
                 ++generation; load?.cancel(); wantsPlaying = false; record("INTERRUPTED")
-                videoPlaybackFailedGeneration = null
                 source?.close(); source = null; cachedLease?.close(); cachedLease = null; currentAudioUri = null
-                videoSource?.close(); videoSource = null; cachedVideoLease?.close(); cachedVideoLease = null
-                videoLocator = null; videoRequiresAudioSlave = false; remoteActive = false
+                remoteActive = false
                 player?.controls()?.stop()
-                videoSurface = null
-                boundVideoCanvas = null
                 update { it.copy(playing = false, loading = false, videoMode = false, videoLoading = false, videoError = null,
                     error = "Offline mode is enabled. Choose downloaded music or a local file.") }
             }
@@ -1118,7 +1108,10 @@ class DesktopPlayback internal constructor(
     } } }
 
     private fun update(transform: (DesktopPlaybackState) -> DesktopPlaybackState) {
-        mutableState.value = transform(mutableState.value)
+        val previous = mutableState.value
+        val next = transform(previous)
+        mutableState.value = next
+        if (previous.playing != next.playing) videoPlayer?.controls()?.setPause(!next.playing)
         refreshStageTransferRate()
     }
 
@@ -1126,7 +1119,7 @@ class DesktopPlayback internal constructor(
         stageMediaCache?.setFastTransfersAllowed(stageCanPrepareFast(state.value, wantsPlaying,
             localAudio = currentAudioUri != null && (source == null || source?.isFullyLocal == true),
             localVideo = cachedVideoLease != null && videoSource == null || videoSource?.isFullyLocal == true,
-            videoNeedsAudio = videoRequiresAudioSlave))
+            videoNeedsAudio = true))
     }
 
     private fun relayedSource(initial: PlayableSource, capture: DesktopStageStreamCapture? = null,
@@ -1147,18 +1140,17 @@ class DesktopPlayback internal constructor(
         relay = relayedSource(initial, capture = capture,
             onLocalPlaybackChanged = {
                 scope.launch {
-                    if (!closed && generation == ticket && (videoSource === relay || videoRelayCandidate === relay || candidateIsCurrent(relay))) {
+                    if (!closed && generation == ticket && (videoSource === relay || candidateIsCurrent(relay))) {
                         refreshStageTransferRate()
                         stagePreparationVersion.value++
                     }
                 }
             }, refresh = refresh)
-        videoRelayCandidate = relay
         if (capture != null) scope.launch {
             try {
                 val completed = capture.awaitComplete()
                 if (!closed && stagePreparationEnabled && stageVideoCachingEnabled && activeGroup == null && generation == ticket && state.value.occurrence == occurrence &&
-                    (videoSource === relay || videoRelayCandidate === relay || candidateIsCurrent(relay))) {
+                    (videoSource === relay || candidateIsCurrent(relay))) {
                     val pin = stageVideoCache?.pinStreamCapture(track.id, capture, completed)
                     if (pin != null) {
                         if (!stagePreparationEnabled || activeGroup != null) {
@@ -1201,12 +1193,10 @@ class DesktopPlayback internal constructor(
 
     private fun attachPlaybackEvents(created: MediaPlayer, ticket: Long) {
         fun event(mediaPlayer: MediaPlayer, action: () -> Unit) {
-            if (switchingVideoGeneration == ticket) return
             scope.launch { if (generation == ticket && player === mediaPlayer && !closed) action() }
         }
         created.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
                 override fun playing(mediaPlayer: MediaPlayer) { event(mediaPlayer) {
-                    if (switchingVideoGeneration == ticket) return@event
                     stageMediaCache?.setForegroundBuffering(false)
                     if (!wantsPlaying) player?.controls()?.setPause(true)
                     else if (!state.value.loading && state.value.current != null) {
@@ -1217,14 +1207,12 @@ class DesktopPlayback internal constructor(
                     }
                 } }
                 override fun paused(mediaPlayer: MediaPlayer) { event(mediaPlayer) {
-                    if (switchingVideoGeneration == ticket) return@event
                     if (!wantsPlaying) stageMediaCache?.setForegroundBuffering(false)
                     stopCounting(); update { it.copy(playing = false) }
                 } }
                 override fun buffering(mediaPlayer: MediaPlayer, newCache: Float) { event(mediaPlayer) {
-                    if (switchingVideoGeneration == ticket) return@event
                     stageMediaCache?.setForegroundBuffering(stageShouldYieldToPlayback(newCache < 100f, wantsPlaying,
-                        state.value.videoMode, source != null, videoSource != null, videoRequiresAudioSlave))
+                        state.value.videoMode, source != null, videoSource != null, videoNeedsAudio = true))
                     if (newCache < 100f) { stopCounting(); update { it.copy(playing = false) } }
                     else if (wantsPlaying && !state.value.loading && player?.status()?.isPlaying == true) {
                         if (playingSince == null) playingSince = TimeSource.Monotonic.markNow()
@@ -1233,16 +1221,22 @@ class DesktopPlayback internal constructor(
                     }
                 } }
                 override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) { event(mediaPlayer) {
-                    if (switchingVideoGeneration == ticket) return@event
                     if ((playingSince?.elapsedNow()?.inWholeSeconds ?: 0) >= 30) { retryAttempt = 0 }
                     update { it.copy(positionMs = newTime.coerceAtLeast(0)) }
+                    val video = videoPlayer
+                    if (video != null && state.value.playing && video.status().isPlaying) {
+                        val audioTime = mediaPlayer.status().time()
+                        if (desktopVideoNeedsCorrection(audioTime, video.status().time(), videoSeekAt.elapsedNow().inWholeMilliseconds))
+                            seekVideo(audioTime)
+                    }
                 } }
                 override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) { event(mediaPlayer) {
-                    if (switchingVideoGeneration != ticket) update { it.copy(durationMs = newLength.coerceAtLeast(0)) }
+                    update { it.copy(durationMs = newLength.coerceAtLeast(0)) }
                 } }
                 override fun finished(mediaPlayer: MediaPlayer) { event(mediaPlayer) {
                     stageMediaCache?.setForegroundBuffering(false)
-                    if (!state.value.loading && switchingVideoGeneration != ticket) {
+                    if (!state.value.loading) {
+                        hideVideo()
                         record("COMPLETED")
                         val next = when {
                             activeGroup != null -> -1
@@ -1257,13 +1251,7 @@ class DesktopPlayback internal constructor(
                 override fun error(mediaPlayer: MediaPlayer) { event(mediaPlayer) {
                     stageMediaCache?.setForegroundBuffering(false)
                     if (!state.value.loading) {
-                        if (switchingVideoGeneration == ticket) return@event
-                        if (state.value.videoMode) {
-                            videoPlaybackFailedGeneration = ticket
-                            update { it.copy(videoError = "Video could not play. Showing artwork.") }
-                            if (!state.value.videoLoading) setVideoMode(false)
-                            return@event
-                        }
+                        hideVideo()
                         val message = "Audio could not play. Try another recording or check your connection."
                         if (retryJob != null) return@event
                         update { it.copy(playing = false, loading = false, error = message) }
@@ -1289,315 +1277,202 @@ class DesktopPlayback internal constructor(
         setVideoModeOnPlayer(true)
     }
 
+    private fun seekVideo(position: Long) {
+        val video = videoPlayer ?: return
+        videoSeekAt = TimeSource.Monotonic.markNow()
+        video.controls().setTime(position)
+    }
+
+    private fun releaseVideo() {
+        val old = videoPlayer
+        videoPlayer = null
+        boundVideoCanvas = null
+        runCatching { old?.release() }
+        videoSource?.close()
+        videoSource = null
+        cachedVideoLease?.close()
+        cachedVideoLease = null
+        videoLocator = null
+        forceVideoDemux = false
+    }
+
+    private fun hideVideo(error: String? = null) {
+        videoPreparation?.cancel()
+        releaseVideo()
+        update { it.copy(videoMode = false, videoLoading = false, videoError = error, videoAccentArgb = null) }
+    }
+
     private suspend fun setVideoModeOnPlayer(enabled: Boolean, target: Canvas = videoCanvas): Boolean =
         coroutineScope {
-            var fallbackFailed = false
+            if (closed || !stageVideoEnabled) return@coroutineScope false
+            if (!enabled) {
+                hideVideo()
+                return@coroutineScope true
+            }
             val snapshot = state.value
             val track = snapshot.current
-            if (!stageVideoEnabled || snapshot.videoMode == enabled || snapshot.loading || snapshot.videoLoading || track?.provider != "youtube" ||
+            if (snapshot.videoLoading || snapshot.loading || track?.provider != "youtube" ||
+                snapshot.ended || snapshot.error != null || offline?.state?.value?.offlineOnly == true ||
                 activeGroup != null || preparedTransfer != null || preparingTransferOperationId != null ||
-                activatingTransferOperationId != null || snapshot.ended || offline?.state?.value?.offlineOnly == true) return@coroutineScope false
+                activatingTransferOperationId != null) return@coroutineScope false
+            if (snapshot.videoMode && boundVideoCanvas === target) return@coroutineScope true
+            val audio = player ?: return@coroutineScope false
             val ticket = generation
             val occurrence = snapshot.occurrence
-            val recoveringVideoFailure = !enabled && videoPlaybackFailedGeneration == ticket
-            update { it.copy(videoLoading = true, videoError = desktopVideoSwitchError(it.videoError, recoveringVideoFailure)) }
-            var replacementVideo: DesktopAudioSource? = null
-            var replacementVideoLease: CachedStageVideo? = null
+            val preparation = coroutineContext.job
+            videoPreparation = preparation
+            fun current() = !closed && generation == ticket && player === audio && videoPreparation === preparation &&
+                desktopVideoSwitchSnapshotMatches(state.value, track.id, occurrence) && !state.value.ended &&
+                state.value.error == null && offline?.state?.value?.offlineOnly != true &&
+                activeGroup == null && preparedTransfer == null && preparingTransferOperationId == null &&
+                activatingTransferOperationId == null
+            update { it.copy(videoLoading = true, videoError = null) }
+            var candidate: MediaPlayer? = null
+            var relay: DesktopAudioSource? = null
+            var lease: CachedStageVideo? = null
             try {
-                replacementVideoLease = if (enabled && stagePreparationEnabled) runCatching {
-                    stageVideoCache?.pin(track.id)
-                }.getOrNull() else null
-                val selection = if (enabled && replacementVideoLease == null) provider.resolveVideoSelection(track)
+                // A screensaver handoff can reuse the current video lease or loopback URL.
+                val existing = videoLocator
+                // Do not reopen a known failing cached file when video is toggled on this song.
+                val compatible = compatibleVideoGeneration == ticket
+                if (existing == null && !compatible && stagePreparationEnabled) {
+                    // A cache miss (including eviction during a switch) falls through to streaming.
+                    lease = runCatching { stageVideoCache?.pin(track.id) }.getOrNull()
+                }
+                val selection = if (existing == null && lease == null)
+                    (if (compatible) provider.resolveVideoSelection(track, compatible = true)
+                    else provider.cachedVideoSelection(track) ?: provider.resolveVideoSelection(track))
                     ?: error("No compatible video is available") else null
-                selection?.let { check(validDesktopYouTubeSource(it.source)) { "The recording returned an unsupported media source" } }
-                if (offline?.state?.value?.offlineOnly == true || generation != ticket ||
-                    !desktopVideoSwitchSnapshotMatches(state.value, track.id, occurrence) || state.value.error != null) {
-                    if (generation == ticket && state.value.occurrence == occurrence) update { it.copy(videoLoading = false) }
-                    return@coroutineScope false
+                ensureActive()
+                if (!current()) return@coroutineScope false
+                val canvasReady = withTimeoutOrNull(5_000) {
+                    while (!target.isDisplayable) delay(20)
+                    true
                 }
-                val native = player ?: error("Playback is not ready")
-                val previousSource = source
-                val previousCachedLease = cachedLease
-                val previousAudioLocator = previousCachedLease?.file?.absolutePath ?: previousSource?.uri ?: currentAudioUri
-                    ?: error("Playback source is not ready")
-                fun isCurrent() = generation == ticket && state.value.occurrence == occurrence &&
-                    player === native && source === previousSource && cachedLease === previousCachedLease
-                if (enabled) {
-                    val canvasReady = withTimeoutOrNull(5_000) {
-                        while (!target.isDisplayable) delay(20)
-                        true
+                check(canvasReady == true) { "The video surface is unavailable" }
+                if (!current()) return@coroutineScope false
+                val revision = state.value.transportRevision
+                var forceDemux = lease?.requiresAudioSlave ?: forceVideoDemux
+                var locator = existing ?: lease?.file?.absolutePath
+                fun startRelay(source: PlayableSource, separate: Boolean, compatible: Boolean) {
+                    check(validDesktopYouTubeSource(source)) { "Unsupported video source" }
+                    forceDemux = separate && !compatible
+                    relay = createVideoRelay(track, ticket, occurrence, source, separate, { relay === it }) {
+                        provider.resolveVideoSelection(track, compatible = compatible)?.takeIf {
+                            it.requiresAudioSlave == separate && sameDesktopYouTubeRepresentation(source, it.source)
+                        }?.source
                     }
-                    check(canvasReady == true) { "The video surface is unavailable" }
-                    if (!isCurrent()) return@coroutineScope false
+                    locator = relay?.uri
                 }
-                val embedded = native as uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer
-                val nextVideoSurface = if (enabled) factory!!.videoSurfaces().newVideoSurface(target) else null
-                val transportRevision = state.value.transportRevision
-                val position = state.value.positionMs.coerceAtLeast(0)
-                val oldVideoSource = videoSource
-                val oldVideoLease = cachedVideoLease
-                val oldMediaSource = if (snapshot.videoMode) videoLocator ?: error("Video source is not ready") else previousAudioLocator
-                val oldAudioSlave = if (snapshot.videoMode && videoRequiresAudioSlave) previousAudioLocator else null
-                var activeVideoRequiresAudioSlave = false
-                try {
-                    switchingVideoGeneration = ticket
-                    if (wantsPlaying) stageMediaCache?.setForegroundBuffering(true)
-                    embedded.videoSurface().set(nextVideoSurface)
-                    native.controls().setPause(true)
-                    if (enabled) {
-                        val videoSelection = selection
-                        if (replacementVideoLease == null) {
-                            val resolvedSelection = videoSelection ?: error("Video selection is missing")
-                            replacementVideo = createVideoRelay(track, ticket, occurrence, resolvedSelection.source,
-                                resolvedSelection.requiresAudioSlave, candidateIsCurrent = { replacementVideo === it }) {
-                                provider.resolveVideoSelection(track)?.takeIf { refreshed ->
-                                    refreshed.requiresAudioSlave == resolvedSelection.requiresAudioSlave &&
-                                        sameDesktopYouTubeRepresentation(resolvedSelection.source, refreshed.source)
-                                }?.source
-                            }
-                            activeVideoRequiresAudioSlave = resolvedSelection.requiresAudioSlave
-                        } else activeVideoRequiresAudioSlave = replacementVideoLease!!.requiresAudioSlave
-                        val videoLocator = replacementVideoLease?.file?.absolutePath ?: replacementVideo?.uri
-                            ?: error("Video source is not ready")
-                        try {
-                            val options = videoMediaOptions(previousAudioLocator.takeIf { activeVideoRequiresAudioSlave })
-                            playNativePaused(native, videoLocator, options, requireAudioTrack = true,
-                                startPositionMs = position, isCurrent = ::isCurrent)
-                        } catch (videoError: Throwable) {
-                            if (videoError is CancellationException || !isCurrent()) throw videoError
-                            val fallback = videoSelection?.muxedFallback
-                            if (replacementVideoLease != null || videoSelection?.requiresAudioSlave != true || fallback == null) throw videoError
-                            replacementVideo?.close()
-                            replacementVideo = createVideoRelay(track, ticket, occurrence, fallback, false,
-                                candidateIsCurrent = { replacementVideo === it }) {
-                                provider.resolveVideoSelection(track)?.muxedFallback?.takeIf {
-                                    sameDesktopYouTubeRepresentation(fallback, it)
-                                }
-                            }
-                            activeVideoRequiresAudioSlave = false
-                            playNativePaused(native, replacementVideo!!.uri, videoMediaOptions(null), requireAudioTrack = true,
-                                startPositionMs = position, isCurrent = ::isCurrent)
+                if (selection != null) startRelay(selection.source, selection.requiresAudioSlave, compatible)
+                var position = state.value.positionMs.coerceAtLeast(0)
+                suspend fun open(): MediaPlayer {
+                    val staged = playbackFactory().mediaPlayers().newEmbeddedMediaPlayer()
+                    candidate = staged
+                    staged.videoSurface().set(playbackFactory().videoSurfaces().newVideoSurface(target))
+                    openSilentVideo(staged, checkNotNull(locator), forceDemux, position)
+                    return staged
+                }
+                val staged = try {
+                    open()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: IllegalStateException) {
+                    val status = (relay ?: videoSource)?.terminalResponseCode
+                    if (compatible || !canRetryVideoOpen(current(), status)) throw failure
+                    // A failed native player can still deliver late events. Retry with a clean player
+                    // and let VLC detect the container, including for cached video-only failures.
+                    candidate?.release()
+                    candidate = null
+                    relay?.close()
+                    relay = null
+                    lease?.close()
+                    lease = null
+                    val fresh = provider.resolveVideoSelection(track, compatible = true) ?: throw failure
+                    ensureActive()
+                    if (!current() || !target.isDisplayable) return@coroutineScope false
+                    startRelay(fresh.source, fresh.requiresAudioSlave, true)
+                    position = state.value.positionMs.coerceAtLeast(0)
+                    open().also { compatibleVideoGeneration = ticket }
+                }
+                ensureActive()
+                if (!current() || !target.isDisplayable) return@coroutineScope false
+                val latest = state.value
+                val targetTime = desktopHandoffPosition(latest, audio.status().time(), revision)
+                if (targetTime != position) staged.controls().setTime(targetTime)
+                staged.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
+                    private fun ended(message: String?) {
+                        scope.launch {
+                            if (!closed && generation == ticket && videoPlayer === staged) hideVideo(message)
                         }
-                    } else playNativePaused(native, previousAudioLocator, desktopAudioOnlyMediaOptions(), startPositionMs = position)
-                } catch (error: Throwable) {
-                    replacementVideo?.close(); replacementVideo = null
-                    replacementVideoLease?.close(); replacementVideoLease = null
-                    if (!isCurrent()) return@coroutineScope false
-                    embedded.videoSurface().set(videoSurface)
-                    try {
-                        val oldOptions = if (snapshot.videoMode) videoMediaOptions(oldAudioSlave) else desktopAudioOnlyMediaOptions()
-                        withContext(NonCancellable) { playNativePaused(native, oldMediaSource, oldOptions, startPositionMs = position) }
                     }
-                    catch (restoreError: Throwable) {
-                        fallbackFailed = true
-                        error.addSuppressed(restoreError)
-                        throw error
-                    }
-                    if (!isCurrent()) return@coroutineScope false
-                    val restorePosition = if (state.value.transportRevision == transportRevision) position
-                        else state.value.positionMs.coerceAtLeast(0)
-                    val resumeAfterFailure = wantsPlaying
-                    if (restorePosition != position) native.controls().setTime(restorePosition)
-                    native.controls().setPause(!resumeAfterFailure)
-                    throw error
-                } finally {
-                    if (switchingVideoGeneration == ticket) {
-                        switchingVideoGeneration = null
-                        stageMediaCache?.setForegroundBuffering(false)
-                    }
-                }
-                if (generation != ticket || !desktopVideoSwitchSnapshotMatches(state.value, track.id, occurrence) ||
-                    player !== native || source !== previousSource || cachedLease !== previousCachedLease || activeGroup != null || offline?.state?.value?.offlineOnly == true) {
-                    replacementVideo?.close(); replacementVideo = null
-                    if (player === native) (native as uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer)
-                        .videoSurface().set(videoSurface)
-                    if (generation == ticket && state.value.occurrence == occurrence) update { it.copy(videoLoading = false) }
-                    return@coroutineScope false
-                }
-                val targetPosition = if (state.value.transportRevision == transportRevision) position
-                    else state.value.positionMs.coerceAtLeast(0)
-                if (targetPosition != position) native.controls().setTime(targetPosition)
-                native.controls().setPause(!wantsPlaying)
-                if (enabled) {
-                    check(replacementVideo != null || replacementVideoLease != null) { "The video source was not created" }
-                    videoSource = replacementVideo
-                    replacementVideo = null
-                    cachedVideoLease = replacementVideoLease
-                    replacementVideoLease = null
-                    videoLocator = cachedVideoLease?.file?.absolutePath ?: videoSource?.uri
-                        ?: error("The video source locator is missing")
-                    videoRequiresAudioSlave = activeVideoRequiresAudioSlave
-                } else {
+                    override fun error(mediaPlayer: MediaPlayer) = ended("Video could not play. Showing artwork.")
+                    override fun finished(mediaPlayer: MediaPlayer) = ended(null)
+                })
+                if (latest.playing && wantsPlaying) staged.controls().play()
+                val old = videoPlayer
+                videoPlayer = staged
+                candidate = null
+                videoSeekAt = TimeSource.Monotonic.markNow()
+                boundVideoCanvas = target
+                runCatching { old?.release() }
+                if (existing == null || relay != null) {
                     videoSource?.close()
-                    videoSource = null
                     cachedVideoLease?.close()
-                    cachedVideoLease = null
-                    videoLocator = null
-                    videoRequiresAudioSlave = false
+                    videoSource = relay
+                    relay = null
+                    cachedVideoLease = lease
+                    lease = null
+                    videoLocator = locator
+                    forceVideoDemux = forceDemux
                 }
-                videoSurface = nextVideoSurface
-                boundVideoCanvas = target.takeIf { enabled }
-                update { it.copy(videoMode = enabled, videoLoading = false,
-                    videoError = desktopVideoSwitchError(it.videoError, recoveringVideoFailure), positionMs = targetPosition) }
-                videoPlaybackFailedGeneration = null
+                update { it.copy(videoMode = true, videoLoading = false) }
+                if (target === videoCanvas) scope.launch {
+                    var playingTicks = 0
+                    while (playingTicks < 24) {
+                        delay(500)
+                        if (closed || videoPlayer !== staged || generation != ticket) return@launch
+                        if (staged.media().info().statistics()?.picturesDisplayed()?.let { it > 0 } == true) return@launch
+                        if (state.value.playing && !state.value.videoLoading) playingTicks++
+                    }
+                    recoverMissingVideoFrame(target, occurrence)
+                }
                 true
             } catch (cancelled: CancellationException) {
-                replacementVideo?.close()
-                replacementVideoLease?.close()
-                if (generation == ticket && state.value.occurrence == occurrence) {
-                    update { it.copy(videoLoading = false) }
-                    if (fallbackFailed && !schedulePlaybackRetry(ticket, source?.terminalResponseCode)) {
-                        record("ERROR")
-                    }
-                }
                 throw cancelled
-            }
-            catch (error: Throwable) {
-                replacementVideo?.close()
-                replacementVideoLease?.close()
-                if (generation == ticket && state.value.occurrence == occurrence) update {
-                    (player as? uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer)?.videoSurface()?.set(videoSurface)
-                    it.copy(videoLoading = false, videoMode = snapshot.videoMode,
-                        videoError = error.message ?: "Could not switch playback mode")
+            } catch (failure: Exception) {
+                if (current()) {
+                    val status = (relay ?: videoSource)?.terminalResponseCode
+                    val message = if (failure is YouTubeRequestException && failure.message != null) failure.message else when (status) {
+                        429 -> "YouTube is limiting video requests. Try again later."
+                        403, 410 -> "YouTube rejected the video stream. Try Show Video again later."
+                        else -> "Video couldn't open for this recording. You can still listen with artwork."
+                    }
+                    update { it.copy(videoError = message) }
                 }
-                if ((fallbackFailed || (!enabled && snapshot.videoMode && videoPlaybackFailedGeneration == ticket)) &&
-                    generation == ticket && state.value.occurrence == occurrence &&
-                    !schedulePlaybackRetry(ticket, source?.terminalResponseCode)) record("ERROR")
                 false
             } finally {
-                replacementVideoLease?.close()
+                runCatching { candidate?.release() }
+                relay?.close()
+                lease?.close()
+                if (videoPreparation === preparation) {
+                    videoPreparation = null
+                    if (generation == ticket && state.value.videoLoading) update { it.copy(videoLoading = false) }
+                }
             }
         }
 
-    suspend fun bindVideoCanvas(
-        target: Canvas,
-        enableIfNeeded: Boolean = false,
-        expectedOccurrence: Long? = null,
-    ): Boolean = withContext(dispatcher) {
+    suspend fun bindVideoCanvas(target: Canvas, enableIfNeeded: Boolean = false,
+        expectedOccurrence: Long? = null): Boolean = withContext(dispatcher) {
         val snapshot = state.value
         if (expectedOccurrence != null && snapshot.occurrence != expectedOccurrence) return@withContext false
-        if (!snapshot.videoMode && !enableIfNeeded && !snapshot.videoLoading) return@withContext true
-        if (closed || snapshot.videoLoading || snapshot.loading ||
-            activeGroup != null || preparedTransfer != null || preparingTransferOperationId != null ||
-            activatingTransferOperationId != null) return@withContext false
-        if (!snapshot.videoMode) return@withContext setVideoModeOnPlayer(true, target)
-        if (boundVideoCanvas === target) return@withContext true
-        val native = player as? uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer ?: return@withContext false
-        val currentSource = source
-        val currentCachedLease = cachedLease
-        val currentVideoSource = videoSource
-        val currentCachedVideoLease = cachedVideoLease
-        if (currentVideoSource == null && currentCachedVideoLease == null) return@withContext false
-        val ticket = generation
-        val occurrence = snapshot.occurrence
-        val oldSurface = videoSurface
-        val nextSurface: uk.co.caprica.vlcj.player.embedded.videosurface.VideoSurface
-        val handoffId = ++videoCanvasHandoffId
-        update { it.copy(videoLoading = true) }
-        try {
-            withTimeout(5_000) { while (!target.isDisplayable) delay(20) }
-            if (generation != ticket || !desktopVideoSwitchSnapshotMatches(state.value, snapshot.current?.id.orEmpty(), occurrence) ||
-                player !== native || source !== currentSource || cachedLease !== currentCachedLease ||
-                    videoSource !== currentVideoSource || cachedVideoLease !== currentCachedVideoLease || !state.value.videoMode) {
-                if (videoCanvasHandoffId == handoffId && generation == ticket) update { it.copy(videoLoading = false) }
-                return@withContext false
-            }
-            nextSurface = factory?.videoSurfaces()?.newVideoSurface(target) ?: error("VLC video surface is unavailable")
-            val transportRevision = state.value.transportRevision
-            val position = state.value.positionMs.coerceAtLeast(0)
-            val mediaUri = videoLocator ?: currentVideoSource?.uri ?: return@withContext false
-            val audioUri = currentCachedLease?.file?.absolutePath ?: currentSource?.uri ?: currentAudioUri
-            val audioOptions = videoMediaOptions(audioUri.takeIf { videoRequiresAudioSlave })
-            switchingVideoGeneration = ticket
-            if (wantsPlaying) stageMediaCache?.setForegroundBuffering(true)
-            try {
-                native.controls().setPause(true)
-                native.videoSurface().set(nextSurface)
-                playNativePaused(native, mediaUri, audioOptions, requireAudioTrack = true, startPositionMs = position)
-                if (generation != ticket || state.value.occurrence != occurrence || player !== native ||
-                    source !== currentSource || cachedLease !== currentCachedLease ||
-                    videoSource !== currentVideoSource || cachedVideoLease !== currentCachedVideoLease || !state.value.videoMode) {
-                    native.videoSurface().set(oldSurface)
-                    if (videoCanvasHandoffId == handoffId && generation == ticket) update { it.copy(videoLoading = false) }
-                    return@withContext false
-                }
-                val targetPosition = if (state.value.transportRevision == transportRevision) position
-                    else state.value.positionMs.coerceAtLeast(0)
-                if (targetPosition != position) native.controls().setTime(targetPosition)
-                native.controls().setPause(!wantsPlaying)
-                videoSurface = nextSurface
-                boundVideoCanvas = target
-                update { it.copy(videoLoading = false, positionMs = targetPosition) }
-                true
-            } catch (error: Throwable) {
-                native.videoSurface().set(oldSurface)
-                withContext(NonCancellable) {
-                    if (generation == ticket && state.value.occurrence == occurrence && player === native &&
-                        source === currentSource && cachedLease === currentCachedLease &&
-                        videoSource === currentVideoSource && cachedVideoLease === currentCachedVideoLease) {
-                        try {
-                            playNativePaused(native, mediaUri, audioOptions, requireAudioTrack = true, startPositionMs = position)
-                            val restorePosition = if (state.value.transportRevision == transportRevision) position
-                                else state.value.positionMs.coerceAtLeast(0)
-                            if (restorePosition != position) native.controls().setTime(restorePosition)
-                            native.controls().setPause(!wantsPlaying)
-                        } catch (restoreError: Throwable) {
-                            error.addSuppressed(restoreError)
-                            // Keep the same queue and audio source available if the video stream cannot be reopened.
-                            try {
-                                native.videoSurface().set(null)
-                                val restorePosition = state.value.positionMs.coerceAtLeast(0)
-                                playNativePaused(native, audioUri ?: error("Audio source is unavailable"), desktopAudioOnlyMediaOptions(), startPositionMs = restorePosition)
-                                val latestPosition = state.value.positionMs.coerceAtLeast(0)
-                                if (latestPosition != restorePosition) native.controls().setTime(latestPosition)
-                                native.controls().setPause(!wantsPlaying)
-                                videoSource?.close()
-                                videoSource = null
-                                cachedVideoLease?.close()
-                                cachedVideoLease = null
-                                videoLocator = null
-                                videoRequiresAudioSlave = false
-                                videoSurface = null
-                                boundVideoCanvas = null
-                                update { it.copy(videoMode = false, videoError = error.message ?: "Could not move the video surface") }
-                            } catch (audioError: Throwable) {
-                                error.addSuppressed(audioError)
-                                videoSource?.close()
-                                videoSource = null
-                                cachedVideoLease?.close()
-                                cachedVideoLease = null
-                                videoLocator = null
-                                videoRequiresAudioSlave = false
-                                videoSurface = null
-                                boundVideoCanvas = null
-                                update { it.copy(videoMode = false, playing = false, videoError = "Video and audio could not recover; playback recovery started.") }
-                                if (!schedulePlaybackRetry(ticket, currentSource?.terminalResponseCode)) record("ERROR")
-                            }
-                        }
-                    }
-                }
-                if (videoCanvasHandoffId == handoffId && generation == ticket) update { it.copy(videoLoading = false) }
-                if (error is CancellationException) throw error
-                false
-            } finally {
-                if (switchingVideoGeneration == ticket) {
-                    switchingVideoGeneration = null
-                    stageMediaCache?.setForegroundBuffering(false)
-                }
-            }
-        } catch (error: Throwable) {
-            if (videoCanvasHandoffId == handoffId && generation == ticket && state.value.occurrence == occurrence) {
-                update { it.copy(videoLoading = false,
-                    videoError = if (error is CancellationException) it.videoError else error.message ?: "Could not move the video surface") }
-            }
-            if (error is CancellationException) throw error
-            false
-        }
+        if (!snapshot.videoMode && !enableIfNeeded) return@withContext !snapshot.videoLoading
+        setVideoModeOnPlayer(true, target)
     }
 
     suspend fun hasDecodedVideoFrame(target: Canvas): Boolean = withContext(dispatcher) {
         if (closed || !state.value.videoMode || state.value.videoLoading || boundVideoCanvas !== target) return@withContext false
-        player?.media()?.info()?.statistics()?.picturesDisplayed()?.let { it > 0 } == true
+        videoPlayer?.media()?.info()?.statistics()?.picturesDisplayed()?.let { it > 0 } == true
     }
 
     suspend fun returnVideoCanvas(saverCanvas: Canvas, restoreVideo: Boolean): Boolean = withContext(dispatcher) {
@@ -1611,14 +1486,12 @@ class DesktopPlayback internal constructor(
         val current = state.value
         if (closed || !current.videoMode || current.videoLoading || current.occurrence != occurrence ||
             boundVideoCanvas !== target) return@withContext
-        videoPlaybackFailedGeneration = generation
-        update { it.copy(videoError = "Video could not display a frame. Showing artwork.") }
-        setVideoModeOnPlayer(false)
+        hideVideo("Video could not display a frame. Showing artwork.")
         Unit
     }
 
     suspend fun sampleVideoAccent() = withContext(dispatcher) {
-        val native = player?.takeIf { !closed && state.value.videoMode } ?: return@withContext
+        val native = videoPlayer?.takeIf { !closed && state.value.videoMode } ?: return@withContext
         val accent = runCatching {
             val image = java.nio.file.Files.createTempFile("echo-video-frame-", ".png")
             try {
@@ -1626,21 +1499,23 @@ class DesktopPlayback internal constructor(
                 else javax.imageio.ImageIO.read(image.toFile())?.let(::desktopVideoFrameAccent)
             } finally { runCatching { java.nio.file.Files.deleteIfExists(image) } }
         }.getOrNull()
-        if (player === native && state.value.videoMode) update { it.copy(videoAccentArgb = accent) }
+        if (videoPlayer === native && state.value.videoMode) update { it.copy(videoAccentArgb = accent) }
     }
 
     private fun start(tracks: List<Track>, index: Int, preserveBridgeQueue: Boolean = false,
         requestedPositionMs: Long = 0, playOnStart: Boolean = true, automaticRetry: Boolean = false) {
-        videoCanvasHandoffId++
         stageMediaCache?.setForegroundBuffering(false)
         if (!automaticRetry) cancelPlaybackRetry()
+        videoPreparation?.cancel()
+        // Capture before publishing the queue change, which can cancel the old prefetch.
+        val preparedAudio = if (stagePreparationEnabled && activeGroup == null && !automaticRetry)
+            stageMediaCache?.preparingSource(tracks[index]) else null
         load?.cancel()
         val ticket = ++generation
-        videoPlaybackFailedGeneration = null
         if (!preserveBridgeQueue) { activeGroup = null; activeTransferQueue = null; discardBackups() }
         wantsPlaying = playOnStart
         update { it.copy(queue = tracks, index = index, playing = false, retrying = false, loading = true, ended = false,
-            videoMode = false, videoLoading = false, videoError = null,
+            videoMode = false, videoLoading = false, videoError = null, videoAccentArgb = null,
             positionMs = requestedPositionMs.coerceAtLeast(0), durationMs = tracks[index].durationMs,
             error = if (automaticRetry) it.error else null,
             occurrence = if (automaticRetry) it.occurrence else ticket,
@@ -1648,10 +1523,7 @@ class DesktopPlayback internal constructor(
             transportRevision = if (automaticRetry) it.transportRevision + 1 else it.transportRevision) }
         player?.controls()?.stop(); player?.release(); player = null
         source?.close(); source = null; cachedLease?.close(); cachedLease = null; currentAudioUri = null
-        videoSource?.close(); videoSource = null; cachedVideoLease?.close(); cachedVideoLease = null
-        videoLocator = null; videoRequiresAudioSlave = false
-        videoSurface = null
-        boundVideoCanvas = null
+        releaseVideo()
         remoteActive = false
         if (automaticRetry) stopCounting()
         else { listenedMs = 0; playingSince = null; playedRecorded = false; terminalRecorded = false }
@@ -1672,7 +1544,7 @@ class DesktopPlayback internal constructor(
                             cached.file.absolutePath
                         } else {
                             remoteActive = true
-                            val resolved = provider.resolve(track) ?: error("Recording has no playable audio")
+                            val resolved = preparedAudio ?: provider.resolve(track) ?: error("Recording has no playable audio")
                             ensureActive()
                             if (generation != ticket) return@launch
                             val capture = if (stagePreparationEnabled && activeGroup == null) runCatching {
@@ -1732,7 +1604,8 @@ class DesktopPlayback internal constructor(
                 val native = nativePlayer(ticket)
                 native.audio().setVolume((state.value.volume * 100).toInt())
                 // Native callbacks are queued onto this dispatcher after the loading flag is cleared.
-                check(if (wantsPlaying) native.media().play(locator, ":no-video") else native.media().play(locator, ":no-video", ":start-paused")) { "VLC could not start playback" }
+                val options = if (wantsPlaying) desktopAudioOnlyMediaOptions() else desktopAudioOnlyMediaOptions() + ":start-paused"
+                check(native.media().play(locator, *options.toTypedArray())) { "VLC could not start playback" }
                 if (requestedPositionMs > 0) native.controls().setTime(requestedPositionMs)
                 update { it.copy(loading = false) }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -1812,7 +1685,7 @@ class DesktopPlayback internal constructor(
     }
 
     fun toggle() { if (!closed) scope.launch {
-        val active = if (switchingVideoGeneration == generation) wantsPlaying else desktopPlaybackIsActive(state.value)
+        val active = desktopPlaybackIsActive(state.value)
         if (!state.value.loading) setPlayingNow(!active)
     } }
 
@@ -1820,13 +1693,13 @@ class DesktopPlayback internal constructor(
 
     private fun setPlayingNow(playing: Boolean) {
         if (activeGroup != null) return
-        val wasActive = if (switchingVideoGeneration == generation) wantsPlaying else desktopPlaybackIsActive(state.value)
+        val wasActive = desktopPlaybackIsActive(state.value)
         if (!playing) {
             stageMediaCache?.setForegroundBuffering(false)
             cancelPlaybackRetry()
         }
         if (wasActive != playing) update { it.copy(transportRevision = it.transportRevision + 1) }
-        if (state.value.loading || switchingVideoGeneration == generation) {
+        if (state.value.loading) {
             wantsPlaying = playing
             if (!playing) { stopCounting(); update { it.copy(playing = false) } }
             return
@@ -1881,7 +1754,8 @@ class DesktopPlayback internal constructor(
         if (activeGroup != null) return
         val native = player ?: return
         val target = positionMs.coerceIn(0, state.value.durationMs.coerceAtLeast(0))
-        if (switchingVideoGeneration != generation) native.controls().setTime(target)
+        native.controls().setTime(target)
+        seekVideo(target)
         // VLC does not emit timeChanged while paused; resume callbacks reconcile the requested position.
         update { it.copy(positionMs = target, transportRevision = it.transportRevision + 1) }
     }
@@ -2010,14 +1884,13 @@ class DesktopPlayback internal constructor(
         closed = true
         runBlocking { withContext(dispatcher) {
             ++generation; load?.cancel(); cancelPlaybackRetry(); record("INTERRUPTED")
+            videoPreparation?.cancelAndJoin()
             preparedTransfer?.let(::discardPrepared)
             discardBackups()
             source?.close(); source = null
             cachedLease?.close(); cachedLease = null
             currentAudioUri = null
-            videoSource?.close(); videoSource = null
-            cachedVideoLease?.close(); cachedVideoLease = null
-            videoLocator = null; videoRequiresAudioSlave = false
+            releaseVideo()
             player?.controls()?.stop(); player?.release(); player = null
             factory?.release(); factory = null
             stageMediaCache?.close()

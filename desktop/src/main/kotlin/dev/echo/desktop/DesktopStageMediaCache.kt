@@ -98,6 +98,8 @@ class DesktopStageMediaCache internal constructor(
     private val calls = mutableMapOf<String, okhttp3.Call>()
     private val captures = mutableMapOf<String, DesktopStageStreamCapture>()
     private val publishedCapturePaths = mutableMapOf<String, Path>()
+    // The transfer gate serializes downloads. A skip can reuse the validated URL, never the partial file.
+    private var preparing: Pair<Track, PlayableSource>? = null
     private val activePrepareIds = mutableSetOf<String>()
     private val reservedBytesById = mutableMapOf<String, Long>()
     private var reservedBytes = 0L
@@ -184,6 +186,7 @@ class DesktopStageMediaCache internal constructor(
                     require(declared < 0 || freeSpace >= reserve + MIN_FREE_SPACE_BYTES) { "Not enough free disk space for Stage media" }
                     activeDownloadBytes += reserve
                     activeDownloadReservation = reserve
+                    preparing = track to source
                 }
                 FileOutputStream(partial).use { output -> body.byteStream().use { input ->
                     val buffer = ByteArray(64 * 1024); received = 0L
@@ -223,6 +226,7 @@ class DesktopStageMediaCache internal constructor(
             } finally {
                 cancellation?.dispose()
                 synchronized(lock) {
+                    preparing = null
                     calls.remove(track.id, call)
                     activeDownloadBytes -= activeDownloadReservation
                     activeDownloadReservation = 0L
@@ -239,6 +243,14 @@ class DesktopStageMediaCache internal constructor(
         } finally {
             synchronized(lock) { activePrepareIds.remove(track.id) }
         }
+        }
+    }
+
+    internal fun preparingSource(track: Track): PlayableSource? = synchronized(lock) {
+        val (pending, source) = preparing ?: return@synchronized null
+        source.takeIf {
+            !closed && pending.id == track.id && pending.provider == track.provider && pending.sourceUri == track.sourceUri &&
+                calls[track.id]?.isCanceled() == false && (it.expiresAt ?: Long.MAX_VALUE) > System.currentTimeMillis() + 30_000
         }
     }
 

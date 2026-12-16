@@ -2,17 +2,17 @@
 
 Keep the **three latest** completed sessions only (concise bullets: Changed, Verified, Next).
 
-## 2026-12-10 — Remove obsolete status documentation
-- **Changed:** Removed the obsolete task ledger, condensed historical integration and release status, and corrected current release guidance. Historical evidence remains in Git history.
-- **Verified:** Checked local Markdown links and the documentation diff.
-- **Next:** Follow the current handoff for device migration and Windows release work.
+## 2026-12-16 — Windows 0.2.12 production verification
+- **Changed** — [Windows 0.2.12](releases/0.2.12.md) advances beyond installed 0.2.11 builds. Android stays at code 21.
+- **Verified** — Desktop tests, MSI identity, VLC 3.0.24 modules, notices and source checks passed. The released 0.2.11 updater discovered, downloaded and validated the MSI.
+- **Next** — Check the interactive upgrade and preserved data on a physical Windows device.
 
-## 2026-12-10 — Publish v0.2.11 (Android 0.2.11/code21 dev.echo.music.v2 + mirrored Windows 0.2.10)
-- **Changed:** Committed reviewed changes on `fix/device-startup-pr3` at `85b68af`, packaged signed `EchoMusic-21.apk` and Android-only `EchoMusic-21-source.zip`, pushed `fix/device-startup-pr3` and tag `v0.2.11`, and published [v0.2.11](https://github.com/addy1243/Echo/releases/tag/v0.2.11) (`--latest`) with `EchoMusic-21.apk`, `EchoMusic-21-source.zip`, mirrored Windows `0.2.10` (`EchoMusic-Windows-x64-0.2.10.msi` + `EchoMusic-source-0.2.9.1.zip` from `v0.2.9.1`), and `SHA256SUMS`. Recorded `0.2.9` (`dev.echo.music`) direct side-by-side install guidance in the release notes after confirming `0.2.9`'s in-app updater rejects `dev.echo.music.v2` (`"This APK is not Echo Music"`). Added [0.2.11.md](releases/0.2.11.md) and updated `AGENTS.md`, `CHANGELOG.md`, `docs/IMP.md`, `docs/LOGS.md`, and `docs/NEXT_SESSION_HANDOFF.md`.
-- **Verified:** `:app:lintRelease`, `apksigner` (`SHA-1: 6a567365...`), `aapt2` (`dev.echo.music.v2`, `versionCode='21'`, `versionName='0.2.11'`), `scripts/generate_notices.py --self-test`, `scripts/package_corresponding_source.py --self-test`, and 135/135 Android runtime dependency hashes passed. Unit suites on `85b68af`: `:core:test` (6/6), `:playback:testDebugUnitTest` (29/29), `:data:testReleaseUnitTest` (124/124), `:app:testDebugUnitTest` (52/52) passed; `:data:testDebugUnitTest` hit a 300 ms schedule-delta timing assertion in `ConnectedPlaybackV2ClientTest.kt:464` under full-suite load and passed standalone. Live GitHub `/releases/latest` + HTTP `HEAD` 200 verified all 5 assets/digests; `:desktop:publishedWindowsUpdateCheck` verified `0.2.10` discovery from `0.2.9` (`0.2.11` check-only reported no newer Windows release).
-- **Next:** Install `EchoMusic-21.apk` directly on device, verify Google sign-in + library sync + pre-sync paired presence before uninstalling `0.2.9`, then audit VLC 3.0.24 plugin sources/notices for Windows `0.2.11`.
+## 2026-12-13 — Combined 0.2.11 release
+- **Changed** — [Latest](https://github.com/addy1243/Echo/releases/tag/v0.2.11.2) now pairs the existing Android code 21 and Windows 0.2.11 binaries with both source archives.
+- **Verified** — [Public checks](https://github.com/addy1243/Echo/actions/runs/49033902914) matched both feeds, all five files and the original installer hashes. Windows detected and verified 0.2.11 from a 0.2.10 baseline.
+- **Next** — Confirm the reporting device’s installed version. An equal version is skipped by design.
 
-## 2026-12-10 — Android 0.2.11/code21 Option A release signing & GitHub Secrets policy
-- **Changed:** Configured Option A separate-install release target (`dev.echo.music.v2`, `0.2.11/code21`) and `ECHO_RELEASE_*` env-driven release signing (rejecting debug/Stage test keystores) in [app/build.gradle.kts](../app/build.gradle.kts) while preserving `dev.echo.music.livestage`. Generated a dedicated RSA-4096 PKCS12 release keystore outside Git (`SHA-1: 6A:56:73:65:18:C5:80:0C:73:DC:08:B3:F9:FA:6B:62:E0:A8:97:A2`), uploaded its 4 secrets to `addy1243/Echo` GitHub Secrets (`ECHO_RELEASE_KEYSTORE_BASE64`, `ECHO_RELEASE_KEY_ALIAS`, `ECHO_RELEASE_STORE_PASSWORD`, `ECHO_RELEASE_KEY_PASSWORD`), and registered `Echo Music v2` (`dev.echo.music.v2`, `1:886330954520:android:6386b332a7932f44a5046d`, OAuth `886330954520-otsfq8o9n4mp5f6bu1r496a9usr8li2b.apps.googleusercontent.com`) + SHA-1/SHA-256 in `echo-85da4`. Updated `AGENTS.md`, `docs/IMP.md`, `docs/ACCOUNTS.md`, `docs/NEXT_SESSION_HANDOFF.md`, and `.agents/skills/echo-windows-shipping/SKILL.md` with Option A details and the GitHub Secrets policy.
-- **Verified:** `gh secret list -R addy1243/Echo` confirmed all 4 release secrets; `firebase apps:sdkconfig` confirmed `dev.echo.music.v2` OAuth client + SHA-1 provisioning in `echo-85da4` without modifying `dev.echo.music` or `dev.echo.music.livestage`. Signed `:app:assembleRelease` (`dev.echo.music.v2`, `versionCode='21'`, `versionName='0.2.11'`, `apksigner` `SHA-1: 6a567365...`), `:app:assembleLiveStage` (`dev.echo.music.livestage`), `:app:lintRelease`, `:core:test`, `:data:test`, `:playback:testDebugUnitTest`, and `:app:testDebugUnitTest` all passed.
-- **Next:** Commit reviewed changes on `fix/device-startup-pr3`, package `EchoMusic-21.apk` + Android-only `EchoMusic-21-source.zip` via `scripts/package_corresponding_source.py`, and verify/publish Android `0.2.11/code21` on owner authorization (deferring VLC 3.0.24 / Windows `0.2.11` until afterward).
+## 2026-12-13 — Windows production source review
+- **Changed** — Bundled VLC notices and added pinned checks for source inputs and runtime inventory.
+- **Verified** — Matched 362 debug links and validated 108 contrib source inputs. Published [Windows 0.2.11](releases/0.2.11.1.md) after desktop tests and MSI validation. All public assets matched. The 0.2.10 baseline discovered and validated the public installer.
+- **Next** — Verify physical Windows upgrade.

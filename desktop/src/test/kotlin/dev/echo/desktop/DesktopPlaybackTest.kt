@@ -25,6 +25,14 @@ class DesktopPlaybackTest {
         assertEquals(listOf(":no-video"), desktopAudioOnlyMediaOptions())
     }
 
+    @Test fun videoHandoffUsesLiveClockAndRespectsPausedSeekOrMissingClock() {
+        val state = DesktopPlaybackState(playing = true, positionMs = 8000)
+        assertEquals(8000L, desktopHandoffPosition(state.copy(transportRevision = 5), 7200, 4))
+        assertEquals(9250L, desktopHandoffPosition(state, 9250, state.transportRevision))
+        assertEquals(8000L, desktopHandoffPosition(state, -1, state.transportRevision))
+        assertEquals(8000L, desktopHandoffPosition(state.copy(playing = false), 7200, state.transportRevision))
+    }
+
     @Test fun videoSwitchRejectsChangedOccurrenceOrTransportSnapshot() {
         val track = song("aaaaaaaaaaa")
         val captured = DesktopPlaybackState(listOf(track, track), index = 0, occurrence = 4, transportRevision = 7)
@@ -34,10 +42,28 @@ class DesktopPlaybackTest {
         assertFalse(desktopVideoSwitchSnapshotMatches(captured.copy(transportRevision = 8), track.id, 4, 7))
         assertTrue(desktopVideoSwitchSnapshotMatches(captured.copy(transportRevision = 8), track.id, 4))
     }
-    @Test fun videoFailureErrorSurvivesAutomaticAudioRestore() {
-        assertEquals("Video stopped; restoring audio", desktopVideoSwitchError("Video stopped; restoring audio", true))
-        assertNull(desktopVideoSwitchError("Old switch error", false))
+    @Test fun videoNeverOpensAnotherAudioOutputEvenOnMuxedFallback() {
+        assertEquals(listOf(":no-audio"), desktopSilentVideoOptions(false))
+        assertEquals(listOf(":no-audio", ":demux=avformat"), desktopSilentVideoOptions(true))
     }
+
+    @Test fun recoverVideoOpenOnlyForCurrentPlaybackAndRetryableStreams() {
+        assertTrue(canRetryVideoOpen(true, null))
+        assertTrue(canRetryVideoOpen(true, 403))
+        assertTrue(canRetryVideoOpen(true, 410))
+        assertFalse(canRetryVideoOpen(false, null))
+        assertFalse(canRetryVideoOpen(true, 429))
+        assertFalse(canRetryVideoOpen(true, 404))
+    }
+
+    @Test fun videoDriftCorrectionIgnoresMissingClocksAndWaitsForSeeksToSettle() {
+        assertFalse(desktopVideoNeedsCorrection(5000, -1, 2000))
+        assertFalse(desktopVideoNeedsCorrection(5000, 4800, 2000))
+        assertFalse(desktopVideoNeedsCorrection(5000, 2500, 800))
+        assertTrue(desktopVideoNeedsCorrection(5000, 4000, 1600))
+        assertTrue(desktopVideoNeedsCorrection(5000, 6000, 1600))
+    }
+
     @Test fun focusedVideoAttemptsOncePerReadyYouTubeOccurrence() {
         val track = song("aaaaaaaaaaa")
         val first = DesktopPlaybackState(listOf(track, track, track.copy(provider = "local")), index = 0, occurrence = 4)

@@ -152,19 +152,21 @@ class YouTubeProvider @Inject constructor() : AudioSourceProvider, MusicMetadata
     }
 
     /** Returns only a fresh selection from successful audio extraction; never enters the extractor lock. */
-    fun cachedVideo(track: Track): PlayableSource? {
+    fun cachedVideo(track: Track): PlayableSource? = cachedVideoSelection(track)?.source
+
+    internal fun cachedVideoSelection(track: Track): YouTubeVideoSelection? {
         if (track.provider != id) return null
         val videoId = youtubeVideoId(track.sourceUri.orEmpty()) ?: return null
         if (track.id != "youtube:$videoId") return null
-        return videoCache.get(videoId)?.source
+        return videoCache.get(videoId)
     }
 
     suspend fun resolveVideo(track: Track): PlayableSource? {
         return resolveVideoSelection(track)?.source
     }
 
-    internal suspend fun resolveVideoSelection(track: Track): YouTubeVideoSelection? {
-        return resolveVideoSelection(track, speculative = false)
+    internal suspend fun resolveVideoSelection(track: Track, compatible: Boolean = false): YouTubeVideoSelection? {
+        return resolveVideoSelection(track, speculative = false, compatible = compatible)
     }
 
     /** Resolves a likely next video's streams without changing the foreground Cinema cache. */
@@ -172,7 +174,7 @@ class YouTubeProvider @Inject constructor() : AudioSourceProvider, MusicMetadata
         return resolveVideoSelection(track, speculative = true)
     }
 
-    private suspend fun resolveVideoSelection(track: Track, speculative: Boolean): YouTubeVideoSelection? {
+    private suspend fun resolveVideoSelection(track: Track, speculative: Boolean, compatible: Boolean = false): YouTubeVideoSelection? {
         if (track.provider != id) return null
         val videoId = youtubeVideoId(track.sourceUri.orEmpty()) ?: return null
         if (track.id != "youtube:$videoId") return null
@@ -183,7 +185,7 @@ class YouTubeProvider @Inject constructor() : AudioSourceProvider, MusicMetadata
                 info.contentAvailability !in setOf(ContentAvailability.AVAILABLE, ContentAvailability.UNKNOWN)) {
                 throw YouTubeRequestException("This recording has no available video stream")
             }
-            selectYouTubeVideoSelection(info.videoStreams + info.videoOnlyStreams)
+            selectYouTubeVideoSelection(info.videoStreams + info.videoOnlyStreams, compatible = compatible)
                 ?: throw YouTubeRequestException("This recording has no supported video stream")
         }
     }
@@ -408,7 +410,8 @@ internal data class YouTubeVideoSelection(
 internal fun selectYouTubeVideo(streams: List<VideoStream>, nowMs: Long = System.currentTimeMillis()): PlayableSource? =
     selectYouTubeVideoSelection(streams, nowMs)?.source
 
-internal fun selectYouTubeVideoSelection(streams: List<VideoStream>, nowMs: Long = System.currentTimeMillis()): YouTubeVideoSelection? {
+internal fun selectYouTubeVideoSelection(streams: List<VideoStream>, nowMs: Long = System.currentTimeMillis(),
+    compatible: Boolean = false): YouTubeVideoSelection? {
     val eligible = streams.filter { candidate ->
         val url = candidate.content.toHttpUrlOrNull()
         val expiry = url?.queryParameter("expire")
@@ -419,14 +422,20 @@ internal fun selectYouTubeVideoSelection(streams: List<VideoStream>, nowMs: Long
             (expiry == null || expiresAt != null && expiresAt > nowMs + 30_000)
     }
     val separateVideo = eligible.filter { it.isVideoOnly() }
-    val quality = compareBy<VideoStream> {
-        it.height.takeIf { height -> height > 0 }
-            ?: Regex("(\\d{3,4})p").find(it.getResolution())?.groupValues?.get(1)?.toIntOrNull() ?: 0
-    }.thenBy {
+    fun height(stream: VideoStream) = stream.height.takeIf { it > 0 }
+        ?: Regex("(\\d{3,4})p").find(stream.getResolution())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val quality = compareBy<VideoStream> { height(it) }.thenBy {
         it.fps.takeIf { fps -> fps > 0 }
             ?: Regex("\\d{3,4}p(\\d{2,3})").find(it.getResolution())?.groupValues?.get(1)?.toIntOrNull() ?: 0
     }.thenBy { it.bitrate }
-    val stream = (separateVideo.ifEmpty { eligible }).maxWithOrNull(quality) ?: return null
+    val stream = if (compatible) {
+        // VLC recovery prefers a progressive MP4, then a modest video-only rendition.
+        eligible.maxWithOrNull(compareBy<VideoStream> { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && !it.isVideoOnly() }
+            .thenBy { it.format?.mimeType == "video/mp4" }
+            .thenBy { height(it) in 1..1080 }
+            .then(quality))
+    } else separateVideo.ifEmpty { eligible }.maxWithOrNull(quality)
+    stream ?: return null
     val muxedFallback = if (stream.isVideoOnly()) eligible.filterNot { it.isVideoOnly() }.maxWithOrNull(quality) else null
     fun source(candidate: VideoStream): PlayableSource? {
         val url = candidate.content.toHttpUrlOrNull() ?: return null

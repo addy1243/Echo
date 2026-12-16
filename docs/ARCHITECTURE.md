@@ -2,6 +2,10 @@
 
 Search by `###` heading rather than reading the whole file. Requirements & invariants: [IMP.md](IMP.md).
 
+### Windows release verification
+
+The Windows production workflow restores hash-pinned sources and resolves runtime inputs on Windows. The source packager binds the VLC archive, module inventory, notices and source manifest to the release commit. See [VLC review](../licenses/desktop-runtime/VLC-REVIEW.md). Production update discovery scans stable release assets by MSI version independently of Android tags. Android code 21 checks only Latest. Keep both current installers and both corresponding source packages on Latest. Each client compares the asset version to its own installed version. Windows skips equal versions even when the GitHub tag changes. Advance both DESKTOP_VERSION and the MSI package version beyond installed production candidates.
+
 ## Module ownership & build topology
 
 - **core:** Platform-independent domain models and contracts (`Track`, `ConnectedSessionV2`, etc.). No Android, provider, persistence, or UI dependencies.
@@ -20,6 +24,9 @@ Search by `###` heading rather than reading the whole file. Requirements & invar
 - `EchoPlaybackService` owns `ConnectedPlaybackClient` (v1) and `ConnectedPlaybackV2Client` (v2). Ordinary Activity backgrounding keeps participation alive; when `Keep Echo available` is off, task removal stops the service only after playback pauses/ends.
 
 ### Windows playback, media cache & process lock
+- Packaged Echo warms the shared VLC factory on the audio dispatcher. Show Video reuses a fresh selection from the same YouTube ID when available. The original audio player owns time, controls and history in both modes. An independent embedded player uses `:no-audio` even on muxed streams and follows pause, seek and resume. Only video is corrected for drift over 400 ms, with 1.5 s to settle after each seek. For a retryable VLC open failure, including a failed cache hit, the desktop player requests fresh streams for that ID once. Recovery prefers progressive combined video, MP4 and resolutions up to 1080p. A fresh video player uses automatic container detection with audio disabled. A successful recovery bypasses cached selections for the current playback generation. Queue changes and offline mode cancel preparation. Returning to artwork releases the video player without reopening audio.
+- Next prefers a complete file. If its transfer is still active, the player can reuse the validated, unexpired source before the queue update cancels prefetch. Streaming still requires network bytes.
+- The desktop full player and screensaver show the initial artwork first. Preview latency below 500 ms requests a 3840 px music cover, below 1500 ms requests 1024 px, and slower previews stay in place. Video thumbnails use the recording ID and try maxres when latency allows.
 - UI (`Main.kt`) → `DesktopPlayback` / `DesktopConnectedPlayback` → LibVLC + `DesktopSourceResolver`. Close-to-tray keeps playback and presence alive until tray Quit.
 - Five-position temporary media cache (`+1`/`+2` prioritized; 100 MiB audio / 200 MiB video) tees loopback relays into bounded captures with ETag/representation validation and cancels speculative downloads during focused-video load/network playback. Cache tracker UI is Stage-only (`0.2.10+`).
 - Single-instance lock hashes canonical normalized library path (`toRealPath` + case-folded on Windows); Stage uses a separate namespace.

@@ -1,0 +1,36 @@
+name: VLC source audit
+on:
+  push:
+    branches: [release/windows-vlc-review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  symbols:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare release debug links and review linked sources
+        run: |
+          set -euo pipefail
+          mkdir -p build/vlc-review
+          cd build/vlc-review
+          base=https://download.videolan.org/pub/videolan/vlc/3.0.24/win64
+          for file in vlc-3.0.24-win64.zip vlc-3.0.24-win64-debugsym.7z vlc-3.0.24-win64-debugsym.7z.sha256; do
+            curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "$base/$file" -o "$file"
+          done
+          sha256sum -c vlc-3.0.24-win64-debugsym.7z.sha256
+          7z x -osymbols vlc-3.0.24-win64-debugsym.7z >/dev/null
+          cd ../..
+          for url in https://ftp.gnu.org/gnu/gcc/gcc-6.4.0/gcc-6.4.0.tar.xz https://github.com/mingw-w64/mingw-w64/archive/refs/tags/v14.0.0.tar.gz; do
+            curl --proto "=https" --proto-redir "=https" -fsSL "$url" -o build/compiler.tar
+            sha256sum build/compiler.tar
+            tar tf build/compiler.tar | grep -Ei "(COPYING.RUNTIME|mingw-w64-crt/(COPYING|LICENSE)|COPYING.MinGW)" | head -15
+          done
+          python3 scripts/verify_vlc_symbols.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vlc-link-review
+          path: build/vlc-review/linked-sources.json
+          if-no-files-found: error

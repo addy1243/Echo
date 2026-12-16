@@ -65,7 +65,7 @@ def git(*args):
 
 def checked_archive(path, expected_hash, required_suffixes=()):
     content = path.read_bytes()
-    if path.name.endswith((".tar.gz", ".tar.xz")):
+    if path.name.endswith((".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".tar")):
         with tarfile.open(fileobj=io.BytesIO(content), mode="r:*") as check:
             names = [entry.name for entry in check.getmembers() if entry.isfile()]
             if not names:
@@ -89,9 +89,53 @@ def source_name(value):
     return value
 
 
-def require_reviewed_native_sources(desktop_build):
-    if 'val vlcVersion = "3.0.24"' in desktop_build:
-        raise ValueError("VLC 3.0.24 plugin and dependency sources and notices have not been reviewed; desktop source packaging is blocked")
+REVIEWED_VLC = {
+    "VLC-NOTICES.zip": "2213aad149be50a47e4b812a1e6a11b670c9177916ee3ba88316c04424965d4b",
+    "vlc-contrib.json": "d77342747d0990ad7bc771c3e4b2c065a0f5eb87b21d8077f45a82924dbbb4b4",
+    "vlc-3.0.24-windows-plugins.json": "4d10f6257d0e7ee9dd96d55e2bf8f886f8c22eb17ee82806e0494940f477e69f",
+    "extra-source-inputs.json": "6c08a2a6c7a54ef34eb2ba8fe6159cd55ec0b6bbc66b48f8d3767bf96237223f",
+}
+
+
+def require_reviewed_native_sources(desktop_build, commit=None):
+    if 'vlcVersion' not in desktop_build and commit is None:
+        return
+    if not commit or 'val vlcVersion = "3.0.24"' not in desktop_build:
+        raise ValueError("Missing reviewed VLC version or Git ref")
+    files = {}
+    for name, expected in REVIEWED_VLC.items():
+        path = "licenses/desktop-runtime/" + name
+        files[name] = git("show", commit + ":" + path)
+        if hashlib.sha256(files[name]).hexdigest() != expected:
+            raise ValueError("Unreviewed VLC metadata: " + name)
+    inventory = json.loads(files["vlc-3.0.24-windows-plugins.json"])
+    if 'val vlcSha256 = "' + inventory["archive_sha256"] + '"' not in desktop_build:
+        raise ValueError("Unreviewed Windows VLC binary")
+    with zipfile.ZipFile(io.BytesIO(files["VLC-NOTICES.zip"])) as notices:
+        mapping = json.loads(notices.read("windows-components.json"))
+        if notices.testzip() or not notices.read("notices.txt") or mapping["unresolved_source_components"]:
+            raise ValueError("Incomplete VLC notice or source coverage")
+    plugins = {row["path"]: row["sha256"] for row in inventory["files"]}
+    modules = {row["path"]: row["sha256"] for row in mapping["modules"]}
+    if len(modules) != 364 or any(modules.get(k) != v for k, v in plugins.items()):
+        raise ValueError("VLC plugin mapping differs from inventory")
+    return json.loads(files["vlc-contrib.json"])
+
+
+def check_vlc_sources(inputs, source_inputs):
+    for item in inputs:
+        name = source_name(item["file"])
+        if "revision" in item:
+            name = name.removesuffix(".xz")
+        expected = item.get("tar_sha256", item["sha256"])
+        file = source_inputs / name
+        if name.endswith(".h"):
+            if hashlib.sha256(file.read_bytes()).hexdigest() != expected:
+                raise ValueError("VLC header changed: " + name)
+        else:
+            checked_archive(file, expected)
+        yield {"coordinate": "org.videolan.contrib:" + name, "file": name,
+               "url": item["urls"][0], "sha256": expected}
 
 
 def package(ref, runtime_inputs, source_inputs, output, desktop_runtime_inputs=None):
@@ -104,7 +148,7 @@ def package(ref, runtime_inputs, source_inputs, output, desktop_runtime_inputs=N
         extra_bytes = git("show", commit + ":" + extra_path)
         if json.loads(extra_bytes) != json.loads(Path(extra_path).read_bytes()):
             raise ValueError("The source ref and additional native source metadata do not match")
-        require_reviewed_native_sources(git("show", commit + ":desktop/build.gradle.kts").decode())
+        vlc_inputs = require_reviewed_native_sources(git("show", commit + ":desktop/build.gradle.kts").decode(), commit)
         inventories.append(("licenses/desktop-runtime/dependency-inventory.json", desktop_runtime_inputs))
     components, artifacts, inventory_hashes = {}, {}, {}
     for inventory_path, inputs in inventories:
@@ -168,6 +212,8 @@ def package(ref, runtime_inputs, source_inputs, output, desktop_runtime_inputs=N
                 raise ValueError("Additional native source needs an HTTPS origin")
             checked_archive(archive, source["sha256"])
             selected.append({key: source[key] for key in ("coordinate", "file", "url", "sha256")})
+        selected.extend(check_vlc_sources(vlc_inputs, source_inputs))
+        inventory_hashes.update({"licenses/desktop-runtime/" + k: v for k, v in REVIEWED_VLC.items()})
         inventory_hashes[extra_path] = hashlib.sha256(extra_bytes).hexdigest()
     source_zip = git("archive", "--format=zip", "--prefix=EchoMusic-source/", commit)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -205,6 +251,16 @@ def self_test():
         pass
     else:
         raise AssertionError("Accepted an unreviewed VLC plugin and dependency inventory")
+    if Path("licenses/desktop-runtime/VLC-NOTICES.zip").exists():
+        build = git("show", "HEAD:desktop/build.gradle.kts").decode()
+        require_reviewed_native_sources(build, "HEAD")
+        for key in ("vlcVersion", "vlcSha256"):
+            try:
+                require_reviewed_native_sources(build.replace(key, "changed"), "HEAD")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted an unreviewed VLC pin")
     for entries, expected in [({"META-INF/MANIFEST.MF": "empty"}, False), ({"pkg/Test.class": "bytecode"}, True)]:
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:

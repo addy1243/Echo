@@ -67,9 +67,7 @@ internal fun StageCinemaWindow(
     val currentHasSaverFrame by rememberUpdatedState(hasSaverFrame)
     val currentOnSaverFrameTimeout by rememberUpdatedState(onSaverFrameTimeout)
     val currentOnSaverCanvasReturned by rememberUpdatedState(onSaverCanvasReturned)
-    val artwork by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, track?.artworkUri) {
-        value = loadDesktopArtwork(track?.artworkUri)
-    }
+    val artwork = rememberDesktopArtwork(track.takeIf { active }, large = true)
     val presentationError = videoError ?: surfaceError.takeIf { attemptedOccurrence == videoOccurrence }
     val showVideo = active && videoMode && playing && !videoLoading && presentationError == null &&
         readyOccurrence != null && readyOccurrence == videoOccurrence
