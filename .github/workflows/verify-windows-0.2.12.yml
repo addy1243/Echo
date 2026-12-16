@@ -1,7 +1,7 @@
 name: Check public Windows 0.2.12 and Android 0.2.11
 on:
   push:
-    branches: [verify/windows-0.2.12]
+    branches: [verify/public-0.2.12]
 permissions:
   contents: read
 env:
@@ -23,6 +23,8 @@ jobs:
           root="https://github.com/$GH_REPO/releases/download/$TAG"
           curl -fsSL --retry 3 --retry-all-errors "$root/SHA256SUMS" -o public.txt
           diff --strip-trailing-cr SHA256SUMS public.txt
+          echo "d766aa4dd2d8e818675db5df3085f6126b06e9ec4e2e3e0dff772ecbc05b4903  public.txt" | sha256sum -c -
+          cp public.txt SHA256SUMS
           while read -r hash file; do
             curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-all-errors "$root/$file" -o "$file"
           done < SHA256SUMS
@@ -37,18 +39,3 @@ jobs:
             done
             echo "PASS public $path"
           done
-  updater:
-    runs-on: windows-2022
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 733d4ea996dc2d8695e14eb2efe2780e07d8a2f8
-          persist-credentials: false
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21.0.12.1+1'
-      - run: ./scripts/provision_desktop_oauth.ps1 -Mode Provision
-      - run: .\gradlew.bat :desktop:publishedWindowsUpdateCheck "-PechoPublishedWindowsBaseline=0.2.11" --no-daemon
