@@ -41,7 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun StageStandbyScreen(vm: EchoViewModel, exit: () -> Unit) {
+internal fun StageStandbyScreen(vm: EchoViewModel, settings: StageStandbySettings, exit: () -> Unit) {
     val cinema = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val tracks by vm.tracks.collectAsStateWithLifecycle()
     val presentation = rememberPlayerPresentation(vm, tracks)
@@ -82,25 +82,8 @@ internal fun StageStandbyScreen(vm: EchoViewModel, exit: () -> Unit) {
     }
     BackHandler(onBack = exit)
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
-    val rotation = androidx.compose.animation.core.rememberInfiniteTransition(label = "standby-artwork")
-        .animateFloat(
-            initialValue = -2f,
-            targetValue = 2f,
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                androidx.compose.animation.core.tween(9000, easing = androidx.compose.animation.core.LinearEasing),
-                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-            ),
-            label = "standby-rotation",
-        )
-    var position by remember { mutableLongStateOf(presentation.positionMs) }
-    LaunchedEffect(presentation.positionMs, presentation.playing) {
-        position = presentation.positionMs
-        while (presentation.playing) {
-            delay(500)
-            position = (position + 500).coerceAtMost(presentation.durationMs)
-        }
-    }
+    val active = shouldShowStageStandby(presentation.hasCurrentSong, presentation.playing && !presentation.reconnecting)
+    LaunchedEffect(active, cinema) { focusRequester.requestFocus() }
     val inputModifier = Modifier
         .pointerInput(exit) {
             awaitEachGesture {
@@ -120,6 +103,33 @@ internal fun StageStandbyScreen(vm: EchoViewModel, exit: () -> Unit) {
         .semantics { customActions = listOf(CustomAccessibilityAction("Exit Standby") { exit(); true }) }
         .focusRequester(focusRequester)
         .focusable()
+    if (!active) {
+        Box(screenModifier.background(Color.Black)) {
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { IdleStandbyHost(it, vm.library, vm.offline, settings) },
+                modifier = Modifier.fillMaxSize().testTag("standby-idle"),
+            )
+        }
+        return
+    }
+    val rotation = androidx.compose.animation.core.rememberInfiniteTransition(label = "standby-artwork")
+        .animateFloat(
+            initialValue = -2f,
+            targetValue = 2f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                androidx.compose.animation.core.tween(9000, easing = androidx.compose.animation.core.LinearEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "standby-rotation",
+        )
+    var position by remember { mutableLongStateOf(presentation.positionMs) }
+    LaunchedEffect(presentation.positionMs, presentation.playing) {
+        position = presentation.positionMs
+        while (presentation.playing) {
+            delay(500)
+            position = (position + 500).coerceAtMost(presentation.durationMs)
+        }
+    }
     val progress = {
         if (presentation.durationMs > 0) (position.toFloat() / presentation.durationMs).coerceIn(0f, 1f) else 0f
     }

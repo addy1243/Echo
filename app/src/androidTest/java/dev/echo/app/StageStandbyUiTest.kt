@@ -8,15 +8,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.semantics.SemanticsActions
@@ -123,19 +126,19 @@ class StageStandbyUiTest {
         compose.onNodeWithTag("stage-standby-open").assertDoesNotExist()
         expandStandby()
         compose.onNodeWithTag("stage-standby-open").assertIsDisplayed()
-        compose.onNodeWithTag("stage-standby-open").assertIsNotEnabled()
-        compose.onNodeWithTag("stage-standby-unavailable").assertIsDisplayed()
+        compose.onNodeWithTag("stage-standby-open").assertIsEnabled()
         compose.onNodeWithTag("settings-section-standby").performClick()
         compose.onNodeWithTag("stage-standby-open").assertDoesNotExist()
     }
 
-    @Test fun settingsStandbyEntryIsDisabledWithoutPlayback() {
+    @Test fun settingsOpensIdleStandbyWithoutPlayback() {
         dismissTutorialIfShown()
         compose.onNodeWithContentDescription("Settings").performClick()
         expandStandby()
         compose.onNodeWithTag("settings-screen").performScrollToNode(hasTestTag("stage-standby-open"))
-        compose.onNodeWithTag("stage-standby-open").assertIsNotEnabled()
-        compose.onNodeWithTag("stage-standby-unavailable").assertIsDisplayed()
+        compose.onNodeWithTag("stage-standby-open").assertIsEnabled()
+        compose.onNodeWithTag("stage-standby-open").performClick()
+        compose.onNodeWithTag("standby-idle").assertIsDisplayed()
     }
 
     @Test fun standbyReturnsToSettingsDuringFixturePlayback() {
@@ -179,6 +182,126 @@ class StageStandbyUiTest {
         }
     }
 
+    @Test fun twoFavoriteCoversRotateWithoutStartingPlayback() = verifyFavoriteRotation(false)
+
+    @Test fun canvasBindsFavoriteCoversWithoutStartingPlayback() = verifyFavoriteRotation(true)
+
+    @Test fun canvasPromptAndPasteRoundTrip() {
+        val file = File(context.noBackupFilesDir, "standby-canvas.html")
+        assumeTrue(BuildConfig.STAGING && !file.exists() &&
+            InstrumentationRegistry.getArguments().getString("idleCoverFixture") == "true")
+        val spec = context.assets.open("CanvasPrompt.txt").bufferedReader().use { it.readText() }
+        val example = spec.substringAfter("Example:\n").trim()
+        fun click(label: String) {
+            compose.onNodeWithTag("settings-screen").performScrollToNode(hasText(label))
+            compose.onNodeWithText(label).performClick()
+        }
+        try {
+            dismissTutorialIfShown()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            expandStandby()
+            compose.onNodeWithTag("settings-screen").performScrollToNode(hasText("Design idea (optional)"))
+            compose.onNodeWithText("Design idea (optional)").performTextReplacement("Moonlit sea")
+            click("Copy AI prompt")
+            compose.runOnIdle {
+                val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip!!
+                assertEquals(canvasPrompt(spec, "Moonlit sea"), clip.getItemAt(0).text.toString())
+            }
+            click("Paste code")
+            compose.onNode(hasSetTextAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()))
+                .performTextReplacement("```html\n$example\n```")
+            compose.onNodeWithText("Save design").performClick()
+            compose.waitUntil(5000) { file.exists() }
+            assertEquals(example, file.readText())
+            click("Remove design and restore Aurora")
+            assertFalse(file.exists())
+        } finally { if (file.isFile && file.readText() == example) file.delete() }
+    }
+
+    private fun verifyFavoriteRotation(canvas: Boolean) {
+        assumeTrue(BuildConfig.STAGING && InstrumentationRegistry.getArguments().getString("idleCoverFixture") == "true")
+        val library = LibraryRepository(context)
+        val files = listOf(File(context.cacheDir, "$fixtureId-a.png"), File(context.cacheDir, "$fixtureId-b.png"))
+        val songs = files.mapIndexed { index, file ->
+            val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(if (index == 0) android.graphics.Color.RED else android.graphics.Color.GREEN)
+            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            Track("$fixtureId-$index", "Cover $index", fixtureArtist, artworkUri = Uri.fromFile(file).toString())
+        }
+        try {
+            runBlocking {
+                library.upsertTracks(songs)
+                songs.forEach { library.setFavorite(it.id, true) }
+            }
+            lateinit var host: IdleStandbyHost
+            lateinit var vm: EchoViewModel
+            compose.activityRule.scenario.onActivity { activity ->
+                vm = ViewModelProvider(activity)[EchoViewModel::class.java]
+                val settings = if (canvas) StageStandbySettings(portrait = IdleStyle.CANVAS, landscape = IdleStyle.CANVAS)
+                    else StageStandbySettings()
+                host = IdleStandbyHost(activity, library, vm.offline, settings)
+                activity.setContentView(host)
+            }
+            fun caption(): String {
+                if (!canvas) return compose.runOnIdle { host.getChildAt(0).contentDescription.toString() }
+                val result = java.util.concurrent.CompletableFuture<String>()
+                // A live CSS animation is never idle. Query the renderer on the UI thread directly.
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    val web = host.getChildAt(1) as? android.webkit.WebView
+                    if (web == null) result.complete("") else web.evaluateJavascript(
+                        "document.querySelector('img')?.naturalWidth && document.body.innerText",
+                    ) { result.complete(it.orEmpty()) }
+                }
+                return result.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            compose.waitUntil(10_000) { caption().contains(fixtureArtist) }
+            val first = caption()
+            val other = if (first.contains("Cover 0")) "Cover 1" else "Cover 0"
+            compose.waitUntil(5_000) { caption().contains(other) }
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertFalse(vm.playing)
+                host.visibility = android.view.View.GONE
+                assertEquals(1, host.childCount)
+            }
+        } finally {
+            runBlocking { songs.forEach { library.setFavorite(it.id, false) } }
+            SQLiteDatabase.openDatabase(context.getDatabasePath("echo-library.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.setForeignKeyConstraintsEnabled(true)
+                songs.forEach { db.delete("tracks", "id = ?", arrayOf(it.id)) }
+                db.delete("albums", "artist = ?", arrayOf(fixtureArtist))
+                db.delete("artists", "name = ?", arrayOf(fixtureArtist))
+            }
+            files.forEach { it.delete() }
+        }
+    }
+
+    @Test fun idleStylesCanBeChangedIndependently() {
+        val store = StageStandbyPreferences(context)
+        val before = store.read()
+        try {
+            dismissTutorialIfShown()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            expandStandby()
+            fun choose(tag: String) {
+                compose.onNodeWithTag("settings-screen").performScrollToNode(hasTestTag(tag))
+                // The paused mini-player can overlay a partially visible row. Exercise the
+                // selected control's action rather than tapping the overlay at its center.
+                compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitForIdle()
+            }
+            choose("standby-portrait-clock")
+            assertEquals(before.copy(portrait = IdleStyle.CLOCK), store.read())
+            choose("standby-landscape-sleeve")
+            choose("standby-source-most_listened")
+            choose("standby-rotation-5")
+            choose("standby-delay-20")
+            choose("standby-night")
+            assertEquals(before.copy(portrait = IdleStyle.CLOCK, landscape = IdleStyle.SLEEVE,
+                source = IdleSource.MOST_LISTENED, rotationSeconds = 5, idleTimeoutMs = 20_000L,
+                nightMode = !before.nightMode), store.read())
+        } finally { store.update(before) }
+    }
+
     @Test fun stageStandbyPreferencesRoundTripAndRestore() {
         val store = StageStandbyPreferences(context)
         val before = store.read()
@@ -188,6 +311,11 @@ class StageStandbyUiTest {
                 chargingOnly = true,
                 idleTimeoutMs = 60_000L,
                 cinema = false,
+                portrait = IdleStyle.MURAL,
+                landscape = IdleStyle.CLOCK,
+                source = IdleSource.MOST_LISTENED,
+                rotationSeconds = 10,
+                nightMode = true,
             )
             store.update(selected)
             assertEquals(selected, store.read())
@@ -197,7 +325,7 @@ class StageStandbyUiTest {
         assertEquals(before, store.read())
     }
 
-    @Test fun automaticStandbyDoesNotEnterWithoutActivePlayback() {
+    @Test fun automaticStandbyEntersIdleWithoutPlayback() {
         val store = StageStandbyPreferences(context)
         val before = store.read()
         try {
@@ -230,10 +358,7 @@ class StageStandbyUiTest {
                 it.standbyClock.recordInteraction(now - 1_000_000L)
             }
             compose.mainClock.advanceTimeBy(6_000)
-            compose.onNodeWithTag("stage-standby-screen").assertDoesNotExist()
-            compose.onNodeWithTag("settings-screen").performScrollToNode(hasTestTag("stage-standby-open"))
-            compose.onNodeWithTag("stage-standby-open").assertIsDisplayed().assertIsNotEnabled()
-            compose.onNodeWithTag("stage-standby-unavailable").assertIsDisplayed()
+            compose.onNodeWithTag("standby-idle").assertIsDisplayed()
         } finally { store.update(before) }
     }
 

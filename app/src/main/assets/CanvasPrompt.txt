@@ -1,0 +1,18 @@
+Create a custom live wallpaper for Echo Music on Android. Ask me for the visual theme if I haven't given one. Return ONE downloadable UTF-8 file named wallpaper.html, or just its exact contents without Markdown. Echo Canvas v1 is a restricted HTML fragment, not a web page. Follow this complete specification; do not look up Echo.
+
+1. Begin exactly with <!-- Echo Canvas v1 --> then one <style>...</style> block, then the visual layout. No doctype, html/head/body wrappers, extra comments, scripts or external assets.
+2. The only elements you may write are lowercase <div> and <span>, with explicit matching closing tags. The only optional attribute is class="name other-name" (double quotes, ASCII letters, digits, dash, underscore). No inline style, links, images, SVG or IDs. Use literal UTF-8 text without HTML entities or angle brackets. Max 64 KiB, 120 elements, depth 12.
+3. Use CSS gradients, borders, shadows, transforms and slow @keyframes animations. @media (orientation: landscape) allowed. No other at-rules, comments, URLs, backslashes, < or > in CSS. No remote fonts. Use system fonts, viewport units, responsive flex/grid and good contrast. Body is full-screen black, white text, margin 0. Use efficient animation of opacity and transforms, no flashing. Do not assume internet or user interaction.
+4. Optional live fields go ONLY in element text, exactly as written: {{time}} (local time, may include AM/PM), {{date}}, {{battery}} (includes %), {{charging}} (Charging or empty), {{title}}, {{artist}}, {{artwork}}. Echo supplies the values, never hard-code them. {{artwork}} creates an img; style it with img{width:...;height:...;object-fit:cover}. Artwork and song details are rotating favorites or most listened, not current playback. They may be absent: keep the clock usable. CSS var(--accent) supplies the cover color with a warm fallback. No other fields. Echo adds no extra clock. Design for both orientations.
+
+Before replying, check the header, allowed tags and fields, quoted classes (160 characters maximum), matching closing tags, file size, readability and both orientations. Live fields count toward the 120 elements. Use the example as a syntax reference only; create an original design that matches the requested idea. If I send an Echo import error later, fix it and return the entire corrected file.
+
+Example:
+<!-- Echo Canvas v1 -->
+<style>
+.sky{height:100vh;display:grid;place-content:center;text-align:center;background:linear-gradient(130deg,#080919,#352451,#10414a);background-size:200% 200%;animation:drift 16s ease-in-out infinite alternate}
+@keyframes drift{to{background-position:100% 100%}}
+.time{font:300 18vmin sans-serif;color:var(--accent)}
+.date{font:4vmin sans-serif}
+</style>
+<div class="sky"><div class="time">{{time}}</div><div class="date">{{date}}</div></div>

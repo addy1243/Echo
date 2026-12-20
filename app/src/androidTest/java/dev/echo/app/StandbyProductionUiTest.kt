@@ -1,7 +1,7 @@
 package dev.echo.app
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -18,7 +18,7 @@ class StandbyProductionUiTest {
     private val compose = createAndroidComposeRule<MainActivity>()
     @get:Rule val standbyUiRules = RuleChain.outerRule(StandbyUiSafetyRule()).around(compose)
 
-    @Test fun normalBuildShowsStandbyDisabledWithoutActivePlayback() {
+    @Test fun normalBuildOpensStandbyWithoutActivePlayback() {
         assumeFalse("This check targets the normal debug build", BuildConfig.STAGING)
         if (compose.onAllNodesWithTag("tutorial-skip").fetchSemanticsNodes().isNotEmpty()) {
             compose.onNodeWithTag("tutorial-skip").performClick()
@@ -27,7 +27,8 @@ class StandbyProductionUiTest {
         compose.onNodeWithTag("settings-screen").performScrollToNode(hasTestTag("settings-section-standby"))
         compose.onNodeWithTag("settings-section-standby").performClick()
         compose.onNodeWithTag("settings-screen").performScrollToNode(hasTestTag("stage-standby-open"))
-        compose.onNodeWithTag("stage-standby-open").assertIsDisplayed().assertIsNotEnabled()
-        compose.onNodeWithTag("stage-standby-unavailable").assertIsDisplayed()
+        compose.onNodeWithTag("stage-standby-open").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("stage-standby-open").performClick()
+        compose.onNodeWithTag("standby-idle").assertIsDisplayed()
     }
 }

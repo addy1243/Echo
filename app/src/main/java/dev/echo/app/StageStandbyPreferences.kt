@@ -9,28 +9,46 @@ import android.os.BatteryManager
 internal class StageStandbyPreferences(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("stage-standby", Context.MODE_PRIVATE)
 
-    fun read(): StageStandbySettings = StageStandbySettings(
-        automaticEnabled = preferences.getBoolean(KEY_AUTOMATIC, false),
-        chargingOnly = preferences.getBoolean(KEY_CHARGING_ONLY, false),
-        cinema = preferences.getBoolean("cinema", true),
-        idleTimeoutMs = preferences.getLong(KEY_IDLE_TIMEOUT, StageStandbySettings.DEFAULT_IDLE_TIMEOUT_MS)
-            .coerceAtLeast(1L),
-    )
+    fun read(): StageStandbySettings = readStandbySettings(preferences.all)
 
     fun update(settings: StageStandbySettings) {
         preferences.edit()
             .putBoolean(KEY_AUTOMATIC, settings.automaticEnabled)
             .putBoolean(KEY_CHARGING_ONLY, settings.chargingOnly)
-            .putBoolean("cinema", settings.cinema)
+            .putBoolean(KEY_CINEMA, settings.cinema)
             .putLong(KEY_IDLE_TIMEOUT, settings.idleTimeoutMs)
+            .putString(KEY_PORTRAIT, settings.portrait.name)
+            .putString(KEY_LANDSCAPE, settings.landscape.name)
+            .putString(KEY_SOURCE, settings.source.name)
+            .putInt(KEY_ROTATION, settings.rotationSeconds)
+            .putBoolean(KEY_NIGHT_MODE, settings.nightMode)
             .apply()
     }
+}
 
-    companion object {
-        private const val KEY_AUTOMATIC = "automatic_enabled"
-        private const val KEY_CHARGING_ONLY = "charging_only"
-        private const val KEY_IDLE_TIMEOUT = "idle_timeout_ms"
-    }
+private const val KEY_AUTOMATIC = "automatic_enabled"
+private const val KEY_CHARGING_ONLY = "charging_only"
+private const val KEY_CINEMA = "cinema"
+private const val KEY_IDLE_TIMEOUT = "idle_timeout_ms"
+private const val KEY_PORTRAIT = "portrait"
+private const val KEY_LANDSCAPE = "landscape"
+private const val KEY_SOURCE = "source"
+private const val KEY_ROTATION = "rotation_seconds"
+private const val KEY_NIGHT_MODE = "night_mode"
+
+internal fun readStandbySettings(saved: Map<String, *>): StageStandbySettings {
+    val defaults = StageStandbySettings()
+    return defaults.copy(
+        automaticEnabled = saved[KEY_AUTOMATIC] as? Boolean ?: defaults.automaticEnabled,
+        chargingOnly = saved[KEY_CHARGING_ONLY] as? Boolean ?: defaults.chargingOnly,
+        cinema = saved[KEY_CINEMA] as? Boolean ?: defaults.cinema,
+        idleTimeoutMs = (saved[KEY_IDLE_TIMEOUT] as? Long)?.takeIf { it > 0 } ?: defaults.idleTimeoutMs,
+        portrait = IdleStyle.entries.find { it.name == saved[KEY_PORTRAIT] } ?: defaults.portrait,
+        landscape = IdleStyle.entries.find { it.name == saved[KEY_LANDSCAPE] } ?: defaults.landscape,
+        source = IdleSource.entries.find { it.name == saved[KEY_SOURCE] } ?: defaults.source,
+        rotationSeconds = StageStandbySettings.rotationOptions.find { it == saved[KEY_ROTATION] } ?: defaults.rotationSeconds,
+        nightMode = saved[KEY_NIGHT_MODE] as? Boolean ?: defaults.nightMode,
+    )
 }
 
 /** Returns null if Android has no battery snapshot; charging-only policy then stays inactive. */
