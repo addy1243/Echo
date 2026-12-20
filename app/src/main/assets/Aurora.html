@@ -1,0 +1,19 @@
+<!-- Echo Canvas v1 -->
+<style>
+.sky{position:relative;isolation:isolate;height:100vh;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;background:linear-gradient(150deg,#060c22,#12112b 60%,#080818);font-family:sans-serif;color:#fff8ed}
+.light{position:absolute;z-index:-1;width:130vw;height:100vh;top:-38vh;left:-15vw;background:radial-gradient(ellipse at 50% 50%,#63ffca80,transparent 48%),radial-gradient(ellipse at 68% 55%,#676fff99,transparent 44%);animation:aurora 18s steps(180) infinite alternate}
+@keyframes aurora{from{transform:rotate(-22deg) translate(-5%,0)}to{transform:rotate(22deg) translate(8%,12%)}}
+.clock,.music{display:flex;align-items:center;flex-direction:column;text-align:center;width:90vw}
+.date{font-size:4.5vmin;letter-spacing:.06em}
+.time{font-size:19vmin;letter-spacing:-.055em;font-weight:300;white-space:nowrap}
+.battery{margin-top:2vmin;font-size:3.4vmin;opacity:.72}
+.disc{width:54vmin;height:54vmin;border-radius:50%;background:repeating-radial-gradient(#14142a 0 1px,#242239 2px 3px);display:grid;place-items:center;border:1px solid #ffffff25;box-shadow:0 3vmin 9vmin #0008}
+img{width:39vmin;height:39vmin;border-radius:50%;object-fit:cover}
+.title,.artist{max-width:84%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.title{font-size:5vmin;font-weight:bold;color:var(--accent);margin-top:5vmin}
+.artist{font-size:4vmin;opacity:.7;margin-top:1vmin}
+@media (orientation:landscape){.sky{flex-direction:row}.music,.clock{width:48vw}.time{font-size:min(17vmin,10vw)}.disc{width:48vmin;height:48vmin}}
+</style>
+<div class="sky"><div class="light"></div>
+<div class="clock"><div class="date">{{date}}</div><div class="time">{{time}}</div><div class="battery">{{battery}} {{charging}}</div></div>
+<div class="music"><div class="disc">{{artwork}}</div><div class="title">{{title}}</div><div class="artist">{{artist}}</div></div></div>

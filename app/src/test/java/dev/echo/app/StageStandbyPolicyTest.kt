@@ -5,6 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StageStandbyPolicyTest {
+    @Test fun shortDelayStartsAfterTwentySecondsOfForegroundInactivity() {
+        val settings = StageStandbySettings(automaticEnabled = true, idleTimeoutMs = StageStandbySettings.SHORT_IDLE_MS)
+        assertFalse(shouldEnterStageStandby(settings, 19_999, true, false))
+        assertTrue(shouldEnterStageStandby(settings, 20_000, true, false))
+        assertFalse(shouldEnterStageStandby(settings, 20_000, false, false))
+    }
+
     @Test fun standbyRequiresAPlayingSong() {
         assertFalse(shouldShowStageStandby(hasCurrentSong = false, activelyPlaying = true))
         assertFalse(shouldShowStageStandby(hasCurrentSong = true, activelyPlaying = false))

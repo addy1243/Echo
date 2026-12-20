@@ -3,7 +3,7 @@ package dev.echo.app
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.content.ComponentName
-import android.app.KeyguardManager
+
 import android.service.dreams.DreamService
 import android.os.Handler
 import android.os.Looper
@@ -28,10 +28,14 @@ import dev.echo.playback.echoPlaybackServiceRunning
  * Passive system DreamService entry point.
  *
  * Android owns whether/when a dream starts (including its timeout, charging and
- * docking rules). This service deliberately does not read Echo standby
- * preferences, start playback, or stop the playback service.
+ * docking rules). Only display preferences are shared with foreground Standby.
  */
+@dagger.hilt.android.AndroidEntryPoint
 class EchoDreamService : DreamService() {
+    @javax.inject.Inject lateinit var library: dev.echo.data.library.LibraryRepository
+    @javax.inject.Inject lateinit var offline: dev.echo.data.offline.OfflineRepository
+    private lateinit var idle: IdleStandbyHost
+    private lateinit var playing: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
     private var artworkExecutor = Executors.newSingleThreadExecutor()
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -42,12 +46,10 @@ class EchoDreamService : DreamService() {
     private lateinit var progress: ProgressBar
     private var attached = false
     private var lastArtworkHash = 0
-    private var connectionAttempts = 0
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         attached = true
-        connectionAttempts = 0
         artworkExecutor = Executors.newSingleThreadExecutor()
         isInteractive = false
         isFullscreen = true
@@ -74,9 +76,12 @@ class EchoDreamService : DreamService() {
         content.addView(title, centeredParams())
         content.addView(artist, centeredParams())
         content.addView(progress, LinearLayout.LayoutParams(600, ViewGroup.LayoutParams.WRAP_CONTENT))
-        setContentView(content)
-        title.text = getString(R.string.dream_echo)
-        artist.text = getString(R.string.dream_playback_continues)
+        playing = content.apply { visibility = View.GONE }
+        idle = IdleStandbyHost(this, library, offline, StageStandbyPreferences(this).read(), ::resetDisplay)
+        setContentView(android.widget.FrameLayout(this).apply {
+            addView(playing)
+            addView(idle)
+        })
         connectToPlaybackSession()
     }
 
@@ -95,14 +100,8 @@ class EchoDreamService : DreamService() {
     private fun connectToPlaybackSession() {
         if (controller != null || controllerFuture != null) return
         if (!attached) return
-        if (connectionAttempts >= 5) {
-            finish()
-            return
-        }
-        connectionAttempts++
         if (!echoPlaybackServiceRunning) {
-            if (connectionAttempts < 5) handler.postDelayed(::connectToPlaybackSession, 1_000L)
-            else finish()
+            handler.postDelayed(::connectToPlaybackSession, 2_000L)
             return
         }
         val hints = Bundle().apply { putBoolean(DREAM_CONTROLLER_HINT, true) }
@@ -114,7 +113,6 @@ class EchoDreamService : DreamService() {
                         this@EchoDreamService.controller = null
                         controllerFuture = null
                         resetDisplay()
-                        connectionAttempts = 0
                         if (attached) handler.postDelayed(::connectToPlaybackSession, 1_000L)
                     }
                 }
@@ -125,23 +123,18 @@ class EchoDreamService : DreamService() {
         future.addListener({
             runCatching { future.get() }
                 .onSuccess { connected ->
-                    if (!attached) {
+                    if (!attached || controllerFuture !== future) {
                         connected.release()
                         return@onSuccess
                     }
                     controller = connected
                     controllerFuture = null
-                    connectionAttempts = 0
-                    renderMetadata()
                     handler.post(progressUpdater)
                 }
                 .onFailure {
                     if (controllerFuture === future) {
                         controllerFuture = null
-                        if (attached) {
-                            if (connectionAttempts < 5) handler.postDelayed(::connectToPlaybackSession, 1_000L)
-                            else finish()
-                        }
+                        if (attached) handler.postDelayed(::connectToPlaybackSession, 5_000L)
                     }
                 }
         }, Executor { command -> handler.post(command) })
@@ -156,18 +149,13 @@ class EchoDreamService : DreamService() {
 
     private fun renderMetadata() {
         val player = controller ?: return
-        if (!shouldShowStageStandby(player.currentMediaItem != null, player.isPlaying)) {
-            finish()
+        if (!shouldShowStageStandby(player.currentMediaItem != null, player.isPlaying) ||
+            idle.privateMode) {
+            if (playing.visibility == View.VISIBLE) resetDisplay()
             return
         }
-        if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) {
-            title.text = getString(R.string.dream_echo)
-            artist.text = getString(R.string.dream_playback_continues)
-            artwork.setImageDrawable(null)
-            lastArtworkHash = 0
-            progress.progress = 0
-            return
-        }
+        idle.visibility = View.GONE
+        playing.visibility = View.VISIBLE
         val metadata = player.mediaMetadata
         title.text = metadata.title ?: getString(R.string.dream_echo)
         artist.text = metadata.artist ?: getString(R.string.dream_playback_continues)
@@ -190,7 +178,8 @@ class EchoDreamService : DreamService() {
     }
 
     private fun resetDisplay() {
-        if (!::title.isInitialized) return
+        playing.visibility = View.GONE
+        idle.visibility = View.VISIBLE
         title.text = getString(R.string.dream_echo)
         artist.text = getString(R.string.dream_playback_continues)
         artwork.setImageDrawable(null)
@@ -200,8 +189,7 @@ class EchoDreamService : DreamService() {
 
     private fun postArtwork(bitmap: android.graphics.Bitmap, hash: Int) {
         handler.post {
-            val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-            if (attached && !locked && hash == lastArtworkHash) artwork.setImageBitmap(bitmap) else bitmap.recycle()
+            if (attached && playing.visibility == View.VISIBLE && !idle.privateMode && hash == lastArtworkHash) artwork.setImageBitmap(bitmap) else bitmap.recycle()
         }
     }
 

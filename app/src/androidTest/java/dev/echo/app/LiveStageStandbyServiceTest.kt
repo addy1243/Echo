@@ -157,7 +157,7 @@ class LiveStageStandbyServiceTest {
         onMain { player.pause() }
         await("Service audio must pause while Standby is open") { onMain { !player.isPlaying && !player.playWhenReady } }
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithTag("stage-cinema-artwork-fallback").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("standby-idle").fetchSemanticsNodes().isNotEmpty()
         }
         val pausedAt = onMain { player.currentPosition }
         Thread.sleep(1_000)

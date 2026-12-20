@@ -170,14 +170,13 @@ fun EchoApp(vm: EchoViewModel, showTutorial: Boolean = true) {
     var standbySettings by remember(standbyPreferences) { mutableStateOf(standbyPreferences.read()) }
     val activity = context as? MainActivity
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(route, standbySettings, activity, lifecycle, showTutorial, tutorialVisible, focusedPlayer.hasCurrentSong, focusedPlayer.playing && !focusedPlayer.reconnecting) {
+    LaunchedEffect(route, standbySettings, activity, lifecycle, showTutorial, tutorialVisible) {
         if (activity == null || !standbySettings.automaticEnabled) return@LaunchedEffect
         while (true) {
             val now = android.os.SystemClock.elapsedRealtime()
             val foreground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && activity.hasWindowFocus()
             activity.standbyClock.setForeground(foreground, now)
             if (foreground && route != "stage-standby" && (!showTutorial || !tutorialVisible) &&
-                shouldShowStageStandby(focusedPlayer.hasCurrentSong, focusedPlayer.playing && !focusedPlayer.reconnecting) &&
                 activity.standbyClock.shouldEnter(
                     standbySettings,
                     now,
@@ -283,20 +282,17 @@ fun EchoApp(vm: EchoViewModel, showTutorial: Boolean = true) {
                                 PlaylistScreen(vm, id, playlists.find { it.id == id }, tracks, playlists, favorites)
                             }
                             composable("player") { FullPlayer(vm, tracks, playlists, favorites, openStandby = {
-                                if (shouldShowStageStandby(focusedPlayer.hasCurrentSong, focusedPlayer.playing && !focusedPlayer.reconnecting)) nav.navigate("stage-standby")
+                                nav.navigate("stage-standby")
                             }) { nav.popBackStack() } }
                             composable("stage-standby") {
-                                LaunchedEffect(Unit) {
-                                    if (!shouldShowStageStandby(focusedPlayer.hasCurrentSong, focusedPlayer.playing && !focusedPlayer.reconnecting)) nav.popBackStack()
-                                }
-                                StageStandbyScreen(vm) {
+                                StageStandbyScreen(vm, standbySettings) {
                                 activity?.standbyClock?.recordInteraction(android.os.SystemClock.elapsedRealtime())
                                 nav.popBackStack()
                             } }
                             composable("profile") { ProfileScreen(vm) }
                             composable("settings") { SettingsScreen(vm, { nav.navigate("history") }, { nav.navigate("downloads") }, { nav.navigate("licenses") }, { nav.navigate("profile") }, { nav.navigate("spotify-data") }, {
-                                if (shouldShowStageStandby(focusedPlayer.hasCurrentSong, focusedPlayer.playing && !focusedPlayer.reconnecting)) nav.navigate("stage-standby")
-                            }, shouldShowStageStandby(focusedPlayer.hasCurrentSong, focusedPlayer.playing && !focusedPlayer.reconnecting), standbySettings) { value -> standbySettings = value; standbyPreferences.update(value); activity?.standbyClock?.recordInteraction(android.os.SystemClock.elapsedRealtime()) } }
+                                nav.navigate("stage-standby")
+                            }, standbySettings) { value -> standbySettings = value; standbyPreferences.update(value); activity?.standbyClock?.recordInteraction(android.os.SystemClock.elapsedRealtime()) } }
                             composable("licenses") { LicensesScreen() }
                             composable("history") { HistoryScreen(vm) }
                             composable("downloads") { DownloadsScreen(vm) }
@@ -800,7 +796,7 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
     }) } } }, confirmButton = { TextButton(onClick = { match = null }) { Text("Cancel") } }) }
 }
 
-@Composable private fun SettingsScreen(vm: EchoViewModel, openHistory: () -> Unit, openDownloads: () -> Unit, openLicenses: () -> Unit, openProfile: () -> Unit, openSpotifyData: () -> Unit, openStageStandby: () -> Unit, canOpenStandby: Boolean, standbySettings: StageStandbySettings, setStandbySettings: (StageStandbySettings) -> Unit) {
+@Composable private fun SettingsScreen(vm: EchoViewModel, openHistory: () -> Unit, openDownloads: () -> Unit, openLicenses: () -> Unit, openProfile: () -> Unit, openSpotifyData: () -> Unit, openStageStandby: () -> Unit, standbySettings: StageStandbySettings, setStandbySettings: (StageStandbySettings) -> Unit) {
     val updateStatus by vm.updater.status.collectAsStateWithLifecycle()
     val connected by vm.spotify.connected.collectAsStateWithLifecycle()
     var sourcePriority by remember { mutableStateOf(vm.sources.priority) }
@@ -817,6 +813,8 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
     fun toggle(section: String) { expanded = if (section in expanded) expanded - section else expanded + section }
     val context = LocalContext.current
     val spotifyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> spotifyFileImport = uri }
+    val canvasControls = rememberCanvasControls()
+    val wallpaper = rememberWallpaperActions { setStandbySettings(standbySettings.withoutWallpaper()) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.runAction("Library exported; keep the backup private") {
             val json = vm.library.exportBackup()
@@ -880,8 +878,8 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
         item { SettingsSectionHeader("Standby", "Echo Standby and Android Dream", "standby" in expanded) { toggle("standby") } }
         if ("standby" in expanded) {
         run {
-            item { OutlinedButton(onClick = openStageStandby, enabled = canOpenStandby, modifier = Modifier.testTag("stage-standby-open")) { Text("Open Standby screen") } }
-            item { Text("Play a song to use Standby. Automatic entry requires Echo in the foreground.", modifier = Modifier.testTag("stage-standby-unavailable"), style = MaterialTheme.typography.bodySmall) }
+            item { OutlinedButton(onClick = openStageStandby, modifier = Modifier.testTag("stage-standby-open")) { Text("Open Standby screen") } }
+            idleStandbySettings(standbySettings, setStandbySettings, wallpaper, canvasControls)
             item {
                 val context = LocalContext.current
                 val dreamSettingsIntent = remember { Intent(android.provider.Settings.ACTION_DREAM_SETTINGS) }
@@ -901,11 +899,15 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
                 Text("Only while charging", modifier = Modifier.weight(1f))
                 Switch(standbySettings.chargingOnly, { setStandbySettings(standbySettings.copy(chargingOnly = it)) }, modifier = Modifier.testTag("standby-charging"))
             } }
+            item { Text("Start Standby after", style = MaterialTheme.typography.titleMedium) }
             if (BuildConfig.STAGING) item {
                 FilterChip(standbySettings.idleTimeoutMs == 10_000L,
                     { setStandbySettings(standbySettings.copy(idleTimeoutMs = 10_000L)) }, label = { Text("10 sec (test)") })
             }
             item { Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(standbySettings.idleTimeoutMs == StageStandbySettings.SHORT_IDLE_MS,
+                    { setStandbySettings(standbySettings.copy(idleTimeoutMs = StageStandbySettings.SHORT_IDLE_MS)) },
+                    label = { Text("20 sec") }, modifier = Modifier.testTag("standby-delay-20"))
                 listOf(1, 5, 15).forEach { minutes -> FilterChip(standbySettings.idleTimeoutMs == minutes * 60_000L,
                     { setStandbySettings(standbySettings.copy(idleTimeoutMs = minutes * 60_000L)) }, label = { Text("$minutes min") }) }
             } }

@@ -2,17 +2,17 @@
 
 Keep the **three latest** completed sessions only (concise bullets: Changed, Verified, Next).
 
-## 2026-12-16 — Windows 0.2.12 production verification
-- **Changed** — [Windows 0.2.12](releases/0.2.12.md) advances beyond installed 0.2.11 builds. Android stays at code 21.
-- **Verified** — Desktop tests, MSI identity, VLC 3.0.24 modules, notices and source checks passed. The released 0.2.11 updater discovered, downloaded and validated the MSI.
-- **Next** — Check the interactive upgrade and preserved data on a physical Windows device.
+## 2026-12-20 — Standby pre-merge verification
+- **Changed** — Reject CSS image-set imports, prevent slow retries starving later covers, and cancel artwork when Canvas closes. Test settings via the control action and check for residual wallpaper across the frame instead of sampling a moving clock glyph.
+- **Verified** — Stage app and test APKs built; 75 JVM tests passed including accent-only CSS spacing and case handling. Before the final accent detection change, five targeted API 35 tests passed at 1080×2340, 440 dpi, including artwork cancellation, wallpaper clearing and settings persistence. Reviewed portrait Android renders and landscape Aurora in a browser.
+- **Next** — Check physical-device battery usage and OEM screen timeout behavior before release.
 
-## 2026-12-13 — Combined 0.2.11 release
-- **Changed** — [Latest](https://github.com/addy1243/Echo/releases/tag/v0.2.11.2) now pairs the existing Android code 21 and Windows 0.2.11 binaries with both source archives.
-- **Verified** — [Public checks](https://github.com/addy1243/Echo/actions/runs/49033902914) matched both feeds, all five files and the original installer hashes. Windows detected and verified 0.2.11 from a 0.2.10 baseline.
-- **Next** — Confirm the reporting device’s installed version. An equal version is skipped by design.
+## 2026-12-20 — Landscape Standby and short delay
+- **Changed** — Landscape Mural fits the complete cover beside time and captions. Clock pairs a circular dial with digital time. Added an opt-in 20-second foreground delay independent of rotation.
+- **Verified** — 72 Stage JVM tests passed. On API 35, confirmed both layouts and automatic entry between 17 and 23 seconds at stock density. Three render tests passed there; the settings test lost its screen with the paused player present. All four passed at 345 dpi; restored 440 dpi.
+- **Next** — Check settings test hit targets with a paused queue and test against a physical phone’s 30-second screen timeout.
 
-## 2026-12-13 — Windows production source review
-- **Changed** — Bundled VLC notices and added pinned checks for source inputs and runtime inventory.
-- **Verified** — Matched 362 debug links and validated 108 contrib source inputs. Published [Windows 0.2.11](releases/0.2.11.1.md) after desktop tests and MSI validation. All public assets matched. The 0.2.10 baseline discovered and validated the public installer.
-- **Next** — Verify physical Windows upgrade.
+## 2026-12-20 — Canvas creator workflow
+- **Changed** — Include the optional design idea, v1 syntax and a working example in the AI prompt. Accept pasted code, including a single HTML code fence, through the same validation as file imports.
+- **Verified** — Stage APK signature, 70 JVM and 10 selected API 35 tests passed, including clipboard content, paste, reset and rotating artwork in WebView. Imported the prompt example from Files, confirmed movement at 1080×2340, rejected an unsupported tag without changing the stored hash and viewed restored Aurora in Android Settings dream preview.
+- **Next** — Test battery usage and automatic entry on target hardware. No external AI service or production release used.

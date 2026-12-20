@@ -1,15 +1,30 @@
 package dev.echo.app
 
+internal enum class IdleStyle { SLEEVE, MURAL, CLOCK, WALLPAPER, CANVAS }
+internal enum class IdleSource { FAVORITES, MOST_LISTENED }
+
 /** Automatic Standby settings default to off. */
 internal data class StageStandbySettings(
     val automaticEnabled: Boolean = false,
     val chargingOnly: Boolean = false,
     val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
     val cinema: Boolean = true, // Keep the saved style value for compatibility.
+    val portrait: IdleStyle = IdleStyle.SLEEVE,
+    val landscape: IdleStyle = IdleStyle.MURAL,
+    val source: IdleSource = IdleSource.FAVORITES,
+    val rotationSeconds: Int = 2,
+    val nightMode: Boolean = false,
 ) {
     init { require(idleTimeoutMs > 0) }
 
+    fun withoutWallpaper() = copy(
+        portrait = if (portrait == IdleStyle.WALLPAPER) IdleStyle.CLOCK else portrait,
+        landscape = if (landscape == IdleStyle.WALLPAPER) IdleStyle.CLOCK else landscape,
+    )
+
     companion object {
+        val rotationOptions = listOf(2, 5, 10, 30)
+        const val SHORT_IDLE_MS = 20_000L
         const val DEFAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000L
     }
 }
