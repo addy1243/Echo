@@ -5,16 +5,20 @@ import android.content.Context
 import android.content.Intent
 import android.app.ActivityManager
 import android.database.sqlite.SQLiteDatabase
+import android.os.PowerManager
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.session.SessionError
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.echo.core.Track
 import dev.echo.data.library.LibraryRepository
 import dev.echo.data.provider.YouTubeProvider
 import dev.echo.playback.EchoPlaybackService
+import dev.echo.playback.PLAYBACK_NOTICE
+import dev.echo.playback.PLAYBACK_RETRYING
 import dev.echo.playback.toMediaItem
 import java.util.concurrent.Callable
 import java.util.concurrent.FutureTask
@@ -56,10 +60,7 @@ class LiveYouTubePlaybackTest {
             song.sourceUri == "https://www.youtube.com/watch?v=${song.id.removePrefix("youtube:")}" })
     }
 
-    @Suppress("DEPRECATION")
-    @Test fun onlineAudioAdvancesSeeksAndLoadsTheNextQueueEntry() {
-        assumeTrue("Opt in with -e runLiveYouTube true; requires live YouTube access",
-            InstrumentationRegistry.getArguments().getString("runLiveYouTube") == "true")
+    private fun fixturePlayer(): Pair<MediaController, Track> {
         val repository = LibraryRepository(context)
         assumeTrue("Use an emulator without this recording already saved",
             runBlocking { repository.tracks.first().none { it.id == fixtureId } })
@@ -73,6 +74,143 @@ class LiveYouTubePlaybackTest {
                 ComponentName(context, EchoPlaybackService::class.java))).setListener(sessionListener).buildAsync()
         }.get(20, TimeUnit.SECONDS)
         controller = player
+        return player to track
+    }
+
+    private var foreground: ActivityScenario<MainActivity>? = null
+
+    private fun disconnectedPlayer(): Pair<MediaController, Track> {
+        assumeTrue("Requires a disposable emulator with networking disabled",
+            InstrumentationRegistry.getArguments().getString("runDisconnectedPlayback") == "true")
+        // Android 15 requires a foreground client to obtain audio focus.
+        foreground = ActivityScenario.launch(MainActivity::class.java)
+        return fixturePlayer()
+    }
+
+    private var sleeping: PowerManager? = null
+
+    /** The disposable emulator host controls the display and routes in response to status markers. */
+    @Test fun networkReturnResumesWithoutAnotherPlay() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Requires host-controlled connectivity on a disposable emulator",
+            args.getString("runNetworkReturn") == "true")
+        val midStream = args.getString("midStream") == "true"
+        val drainBuffer = midStream && args.getString("drainBuffer") == "true"
+        val screenOff = args.getString("screenOff") == "true"
+        require(!screenOff || midStream) { "Screen-off verification needs an advancing live stream" }
+        val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val (player, track) = if (midStream) {
+            foreground = ActivityScenario.launch(MainActivity::class.java)
+            fixturePlayer()
+        } else disconnectedPlayer()
+        main {
+            player.setMediaItems(listOf(track.toMediaItem(), track.toMediaItem()), 1, 10_000L)
+            player.prepare()
+            player.play()
+        }
+        if (midStream) {
+            await("Initial stream must advance") { player.isPlaying && player.currentPosition >= 12_000 }
+            if (screenOff) {
+                val power = context.getSystemService(PowerManager::class.java)
+                assertTrue("Start the fixture with the screen on", power.isInteractive)
+                instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream", "Sleep display now\n") })
+                await("Host must turn off the screen") { !power.isInteractive }
+                sleeping = power
+                val atSleep = main { player.currentPosition }
+                await("Stream must advance with screen off before disconnect") {
+                    player.isPlaying && player.currentPosition >= atSleep + 2_000
+                }
+            }
+            instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream", "Disconnect network now\n") })
+            await("Host must remove the active route") { connectivity.activeNetwork == null }
+            // Exercise either a natural buffer drain or an immediate unbuffered read.
+            if (!drainBuffer) main { player.seekTo(300_000L) }
+        }
+        // An existing connection can feed several minutes of audio after the default route disappears.
+        await("Expected a retry while offline", timeoutSeconds = if (drainBuffer) 480 else 150) {
+            assertNull("Route returned before retry", connectivity.activeNetwork)
+            player.currentMediaItemIndex == 1 && player.sessionExtras.getBoolean(PLAYBACK_RETRYING)
+        }
+        if (args.getString("background") == "true") {
+            foreground!!.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        }
+        await("Expected continued retry while offline") {
+            assertNull("Route returned before the restore request", connectivity.activeNetwork)
+            player.sessionExtras.getString(PLAYBACK_NOTICE)?.contains("6s") == true
+        }
+        val stalled = main { player.currentPosition }
+        assertTrue(stalled >= when {
+            !midStream -> 10_000L
+            drainBuffer -> 12_000L
+            else -> 300_000L
+        })
+        instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream", "Restore network now at ${stalled}ms\n") })
+        await("Network return must resume the selected duplicate without another Play") {
+            connectivity.activeNetwork != null && player.isPlaying && player.currentMediaItemIndex == 1 &&
+                player.currentPosition >= stalled + 1_000 &&
+                player.sessionExtras.getString(PLAYBACK_NOTICE) == null
+        }
+        val resumed = main { player.currentPosition }
+        await("Playback must continue after recovery") {
+            player.isPlaying && player.currentMediaItemIndex == 1 && player.currentMediaItem?.mediaId == fixtureId &&
+                player.currentPosition >= resumed + 3_000
+        }
+        instrumentation.sendStatus(2, android.os.Bundle().apply {
+            putString("stream", "Recovered at ${main { player.currentPosition }}ms; screenOff=${sleeping?.isInteractive == false}\n")
+        })
+    }
+
+    @Test fun disconnectedRetriesKeepDuplicateAndPositionUntilPause() {
+        val (player, track) = disconnectedPlayer()
+        main {
+            player.setMediaItems(listOf(track.toMediaItem(), track.toMediaItem()), 1, 10_000L)
+            player.prepare()
+            player.play()
+        }
+        await("A third retry should be visible after the old two-attempt cutoff") {
+            player.sessionExtras.getBoolean(PLAYBACK_RETRYING) &&
+                player.sessionExtras.getString(PLAYBACK_NOTICE)?.contains("6s") == true
+        }
+        main {
+            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals(10_000L, player.currentPosition)
+            player.pause()
+        }
+        await("Pause should cancel recovery") { !player.sessionExtras.getBoolean(PLAYBACK_RETRYING) }
+        Thread.sleep(6_500)
+        main {
+            assertFalse(player.playWhenReady)
+            assertNull(player.sessionExtras.getString(PLAYBACK_NOTICE))
+            assertEquals(1, player.currentMediaItemIndex)
+        }
+    }
+
+    @Test fun appendingDuringBackoffKeepsRecoveryAndNextPreparesTheDuplicate() {
+        val (player, track) = disconnectedPlayer()
+        main {
+            player.setMediaItem(track.toMediaItem())
+            player.prepare()
+            player.play()
+        }
+        await("Expected backoff before adding the duplicate") {
+            player.sessionExtras.getString(PLAYBACK_NOTICE)?.contains("3s") == true
+        }
+        main { player.addMediaItem(track.toMediaItem()) }
+        await("Append should leave the current occurrence retrying") {
+            player.mediaItemCount == 2 && player.sessionExtras.getString(PLAYBACK_NOTICE)?.contains("6s") == true
+        }
+        main { player.seekToNextMediaItem() }
+        await("The new occurrence should start its own retry sequence") {
+            player.currentMediaItemIndex == 1 && player.sessionExtras.getString(PLAYBACK_NOTICE)?.contains("1s") == true
+        }
+        main { player.pause() }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun onlineAudioAdvancesSeeksAndLoadsTheNextQueueEntry() {
+        assumeTrue("Opt in with -e runLiveYouTube true; requires live YouTube access",
+            InstrumentationRegistry.getArguments().getString("runLiveYouTube") == "true")
+        val (player, track) = fixturePlayer()
         main {
             player.setMediaItems(listOf(track.toMediaItem(), track.toMediaItem()))
             player.prepare()
@@ -121,6 +259,7 @@ class LiveYouTubePlaybackTest {
             if (player.isConnected) { player.stop(); player.clearMediaItems() }
             player.release()
         } }
+        foreground?.close()
         if (inserted) SQLiteDatabase.openDatabase(context.getDatabasePath("echo-library.db").path,
             null, SQLiteDatabase.OPEN_READWRITE).use { database ->
             database.setForeignKeyConstraintsEnabled(true)
@@ -132,9 +271,10 @@ class LiveYouTubePlaybackTest {
         }
     }
 
-    private fun await(message: String, predicate: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+    private fun await(message: String, timeoutSeconds: Long = 60, predicate: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
         while (System.nanoTime() < deadline) {
+            sleeping?.let { assertFalse("Screen woke during recovery", it.isInteractive) }
             if (main {
                 // A transient player error may still be undergoing the service's bounded URL refresh.
                 sourceError?.let { fail("Online playback failed: $it") }
@@ -142,6 +282,6 @@ class LiveYouTubePlaybackTest {
             }) return
             Thread.sleep(100)
         }
-        fail(message)
+        fail(message + main { controller?.let { " (state=${it.playbackState}, play=${it.playWhenReady}, retry=${it.sessionExtras.getBoolean(PLAYBACK_RETRYING)}, index=${it.currentMediaItemIndex})" }.orEmpty() })
     }
 }

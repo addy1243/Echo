@@ -13,7 +13,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.common.PlaybackException
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.session.SessionError
@@ -34,6 +33,8 @@ import dev.echo.data.spotify.SpotifyRepository
 import dev.echo.data.spotify.SpotifyPlaylist
 import dev.echo.data.provider.YouTubeProvider
 import dev.echo.playback.EchoPlaybackService
+import dev.echo.playback.PLAYBACK_NOTICE
+import dev.echo.playback.PLAYBACK_RETRYING
 import dev.echo.app.update.AppUpdater
 import dev.echo.app.update.UpdateRelease
 import dev.echo.data.firebase.ConnectedDevice
@@ -106,6 +107,8 @@ class EchoViewModel @Inject constructor(
     var current by mutableStateOf<MediaItem?>(null); private set
     var playing by mutableStateOf(false); private set
     var buffering by mutableStateOf(false); private set
+    var playbackNotice by mutableStateOf<String?>(null); private set
+    var retrying by mutableStateOf(false); private set
     var position by mutableStateOf(0L); private set
     var duration by mutableStateOf(0L); private set
     var revision by mutableStateOf(0); private set
@@ -156,7 +159,6 @@ class EchoViewModel @Inject constructor(
             if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) connectedPlaybackGeneration++
             sync(); queueItems = queueSnapshot(player)
         }
-        override fun onPlayerError(error: PlaybackException) { message = "Playback failed: ${error.errorCodeName}. Check the source or retry." }
     }
     var accountBusy by mutableStateOf(false); private set
     var accountStatus by mutableStateOf<String?>(null); private set
@@ -602,7 +604,17 @@ class EchoViewModel @Inject constructor(
         viewModelScope.launch { while (true) { if (BuildConfig.STAGING) stage.tick(); sync(); delay(500) } }
     }
     private fun sync() {
-        controller?.let { current = it.currentMediaItem; playing = it.isPlaying; buffering = it.playbackState == Player.STATE_BUFFERING; position = it.currentPosition.coerceAtLeast(0); duration = it.duration.coerceAtLeast(0); revision++ }
+        controller?.let {
+            current = it.currentMediaItem
+            playing = it.isPlaying
+            buffering = it.playbackState == Player.STATE_BUFFERING
+            val extras = it.sessionExtras
+            playbackNotice = extras.getString(PLAYBACK_NOTICE)
+            retrying = extras.getBoolean(PLAYBACK_RETRYING) && it.playWhenReady
+            position = it.currentPosition.coerceAtLeast(0)
+            duration = it.duration.coerceAtLeast(0)
+            revision++
+        }
     }
     fun runAction(success: String? = null, block: suspend () -> Unit) = viewModelScope.launch {
         busy = true
@@ -1050,7 +1062,13 @@ class EchoViewModel @Inject constructor(
         }
         val group = connectedPlaybackV2State.value.group
         if (group != null) controlTogether(if (group.timeline?.playing == true) GroupActionV2.PAUSE else GroupActionV2.PLAY)
-        else controller?.let { if (it.isPlaying) it.pause() else { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() } }
+        else controller?.let {
+            if (it.isPlaying || retrying || (buffering && it.playWhenReady)) it.pause()
+            else {
+                if (it.playbackState == Player.STATE_IDLE) it.prepare()
+                it.play()
+            }
+        }
     }
 
     fun nextFocusedPlayback() {

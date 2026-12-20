@@ -27,6 +27,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -202,6 +203,10 @@ class YouTubeProvider @Inject constructor() : AudioSourceProvider, MusicMetadata
         }
     }
 
+    internal fun onDefaultNetworkChanged() {
+        networkChanged.set(true)
+    }
+
     private suspend fun <T> extract(speculative: Boolean = false, block: () -> T): T {
         val token = if (speculative) registerSpeculation() else null
         if (!speculative) beginForeground()
@@ -217,6 +222,8 @@ class YouTubeProvider @Inject constructor() : AudioSourceProvider, MusicMetadata
                             initialized = true
                         }
                         val activeDownloader = downloader!!
+                        // Wait for the previous extraction to finish before retiring its idle sockets.
+                        if (networkChanged.getAndSet(false)) activeDownloader.evictIdleConnections()
                         activeDownloader.speculativeToken = token
                         try { block().also { token?.throwIfCancelled() } }
                         finally { activeDownloader.speculativeToken = null }
@@ -257,6 +264,7 @@ class YouTubeProvider @Inject constructor() : AudioSourceProvider, MusicMetadata
 
     private companion object {
         val extractorLock = Mutex()
+        val networkChanged = AtomicBoolean(false)
         val speculativeTokens = mutableSetOf<SpeculativeExtractionToken>()
         var foregroundCount = 0
         var downloader: YouTubeDownloader? = null

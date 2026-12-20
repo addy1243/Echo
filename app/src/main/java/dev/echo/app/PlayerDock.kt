@@ -306,7 +306,8 @@ private fun CompactPlayerCard(
                         contentColor = Color(0xFF163331),
                     ) else IconButtonDefaults.filledIconButtonColors(),
                 ) {
-                    if (presentation.buffering) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    if (presentation.retrying) Icon(Icons.Default.Pause, "Pause retries")
+                    else if (presentation.buffering) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     else Icon(if (presentation.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         "${if (presentation.playing) "Pause" else "Play"} on $identity")
                 } else Spacer(Modifier.size(48.dp))
@@ -349,6 +350,7 @@ private fun compactPlayerStatus(entry: PlayerDeckEntry): String = when {
     entry.isGroup && entry.presentation.buffering -> "Buffering"
     entry.isGroup && entry.presentation.playing -> "Playing"
     entry.isGroup -> "Ready"
+    entry.presentation.playbackNotice != null -> entry.presentation.playbackNotice
     entry.presentation.buffering -> "Buffering"
     entry.presentation.playing -> "Playing"
     entry.presentation.current != null || entry.presentation.remote?.player?.trackId != null -> "Paused"
@@ -356,7 +358,7 @@ private fun compactPlayerStatus(entry: PlayerDeckEntry): String = when {
 }
 
 private fun PlayerPresentationState.hasExceptionalCompactStatus(): Boolean =
-    reconnecting || buffering || group?.status == dev.echo.data.firebase.GroupV2Status.PREPARING ||
+    playbackNotice != null || reconnecting || buffering || group?.status == dev.echo.data.firebase.GroupV2Status.PREPARING ||
         group?.members?.any { it.status == dev.echo.data.firebase.GroupMemberV2Status.BUFFERING } == true
 
 private fun compactPlayerIdentity(entry: PlayerDeckEntry): String = if (entry.isGroup) {

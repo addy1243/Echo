@@ -135,7 +135,8 @@ import dev.echo.core.Playlist
                     IconButton(onClick = { player?.shuffleModeEnabled = player?.shuffleModeEnabled != true }) { Icon(Icons.Default.Shuffle, "Shuffle", tint = if (player?.shuffleModeEnabled == true && revision >= 0) accent else Color(0xFFA29BAA)) }
                     IconButton(enabled = player != null, onClick = vm::previousFocusedPlayback) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(34.dp)) }
                     FilledIconButton(enabled = vm.current != null, onClick = vm::toggleFocusedPlayback, modifier = Modifier.size(80.dp)) {
-                        if (vm.buffering) CircularProgressIndicator(Modifier.size(30.dp), color = MaterialTheme.colorScheme.onPrimary)
+                        if (vm.retrying) Icon(Icons.Default.Pause, "Pause retries", modifier = Modifier.size(42.dp))
+                        else if (vm.buffering) CircularProgressIndicator(Modifier.size(30.dp), color = MaterialTheme.colorScheme.onPrimary)
                         else Icon(if (vm.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (vm.playing) "Pause" else "Play", modifier = Modifier.size(42.dp))
                     }
                     IconButton(enabled = player?.hasNextMediaItem() == true && revision >= 0, onClick = vm::nextFocusedPlayback) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(34.dp)) }
