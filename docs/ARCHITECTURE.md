@@ -19,6 +19,7 @@ The Windows production workflow restores hash-pinned sources and resolves runtim
 ## Runtime paths
 
 ### Android playback & connected presence
+- `EchoPlaybackService` publishes sanitized retry notices in session extras and prepares the failed item in place after invalidating its cached source. Recheck play intent, item, error, offline mode and connected ownership before retrying. Default network changes retire idle YouTube connections under the extractor lock on the next lookup.
 - UI (`EchoApp` / `EchoViewModel`) → `MediaController` → `EchoPlaybackService` → `PlaybackSourceCache` / resolver (re-resolves stable IDs; rejects UI-supplied URLs).
 - Google sign-in (`GoogleAccounts`) exchanges the verified identity token for a Firebase Auth session (`FirebaseAccountSync.connectSession` / `resolveFirebaseSession`) without uploading Firestore library data. `AccountSyncHost` and `EchoViewModel` controller connection trigger `CONNECTED_START`; `existingSession` silently refreshes or calls `authorizeIdentity()` if uncached (propagating `CancellationException`).
 - `EchoPlaybackService` owns `ConnectedPlaybackClient` (v1) and `ConnectedPlaybackV2Client` (v2). Ordinary Activity backgrounding keeps participation alive; when `Keep Echo available` is off, task removal stops the service only after playback pauses/ends.

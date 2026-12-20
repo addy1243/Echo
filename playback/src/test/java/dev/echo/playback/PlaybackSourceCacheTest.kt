@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackSourceCacheTest {
+    @Test fun rejectedStreamIsNotReusedWhenPreparingSameOccurrence() {
+        var calls = 0
+        val cache = PlaybackSourceCache { PlayableSource("https://audio.example/${++calls}") }
+        val rejected = cache.get(0)
+        cache.invalidate()
+        assertNotEquals(rejected, cache.get(1))
+    }
     @Test fun resolvesOnlyOnUseAndRefreshesBeforeExpiry() {
         var calls = 0
         val cache = PlaybackSourceCache {
@@ -33,11 +40,22 @@ class PlaybackSourceCacheTest {
         PlaybackSourceCache { null }.get(0)
     }
 
+    @Test fun disconnectedRetriesDoNotConsumeTheSingleForbiddenStreamRefresh() {
+        val recovery = StreamRecovery()
+        repeat(3) { recovery.scheduled(refresh = false) }
+        assertTrue(recovery.canRefresh("youtube", 403))
+        recovery.scheduled(refresh = true)
+        recovery.scheduled(refresh = false)
+        assertFalse(recovery.canRefresh("youtube", 403))
+    }
+
     @Test fun refreshesForbiddenOnlineUrlOnlyOnceAndNeverRateLimits() {
-        assertTrue(shouldRefreshOnlineSource("youtube", 403, 0))
-        assertFalse(shouldRefreshOnlineSource("youtube", 403, 1))
-        assertFalse(shouldRefreshOnlineSource("youtube", 429, 0))
-        assertFalse(shouldRefreshOnlineSource("commons", 403, 0))
-        assertFalse(shouldRefreshOnlineSource(null, null, 0))
+        val recovery = StreamRecovery()
+        assertFalse(recovery.canRefresh("youtube", 429))
+        assertFalse(recovery.canRefresh("commons", 403))
+        assertFalse(recovery.canRefresh(null, null))
+        assertTrue(recovery.canRefresh("youtube", 403))
+        recovery.scheduled(refresh = true)
+        assertFalse(recovery.canRefresh("youtube", 403))
     }
 }

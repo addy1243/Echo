@@ -1,6 +1,7 @@
 package dev.echo.playback
 
 import android.app.PendingIntent
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.SystemClock
 import android.os.Bundle
@@ -64,7 +65,6 @@ import dev.echo.data.firebase.GroupActionV2
 import dev.echo.core.connected.MAX_CONNECTED_GROUP_MEMBERS
 import dev.echo.data.provider.SourceResolver
 import dev.echo.data.offline.OfflineRepository
-import dev.echo.data.provider.YouTubeRequestException
 import javax.inject.Inject
 import java.io.IOException
 import java.security.MessageDigest
@@ -95,6 +95,8 @@ internal fun shouldStopAfterTaskRemoval(pending: Boolean, playing: Boolean, play
     pending && !playing && (!playWhenReady || playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE)
 
 const val DREAM_CONTROLLER_HINT = "dev.echo.playback.dream_controller"
+const val PLAYBACK_NOTICE = "dev.echo.playback.notice"
+const val PLAYBACK_RETRYING = "dev.echo.playback.retrying"
 @Volatile var echoPlaybackServiceRunning = false
 
 @AndroidEntryPoint
@@ -150,11 +152,26 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
     private var startupRestoreJob: Job? = null
     private val subscriptions = mutableMapOf<String, MutableSet<MediaSession.ControllerInfo>>()
     private var recoveryJob: Job? = null
-    private var recoveryAttempts = 0
+    private var recovery = StreamRecovery()
     private var taskRemovalPending = false
     private var taskRemovalShutdown: Job? = null
     private var taskRemovalGeneration = 0L
-    private var lastPlaybackId: String? = null
+    private fun playbackNotice(text: String? = null, retrying: Boolean = false) {
+        session.setSessionExtras(Bundle().apply {
+            putString(PLAYBACK_NOTICE, text)
+            putBoolean(PLAYBACK_RETRYING, retrying)
+        })
+    }
+
+    private fun connectedOwnsPlayback() = v2Group != null || v2PreparingOperationId != null ||
+        v2Stage != null || v2ActivatingOperationId != null
+
+    private fun resetRecovery() {
+        recoveryJob?.cancel()
+        recoveryJob = null
+        recovery = StreamRecovery()
+        playbackNotice()
+    }
     private val listeningTracker = ListeningTracker { id, event, listened, duration ->
         scope.launch {
             try { repository.recordListeningEvent(id, event, listened, duration) } catch (error: Exception) {
@@ -172,7 +189,13 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 val deferredTrack = mediaItem.localConfiguration?.tag as? Track
                 if (deferredTrack != null) {
                     val cache = PlaybackSourceCache {
-                        runBlocking { resolver.resolve(deferredTrack) }
+                        runBlocking {
+                            // Extractors can lose the network exception when no route exists.
+                            if (getSystemService(ConnectivityManager::class.java).activeNetwork == null) {
+                                offline.localSource(deferredTrack)
+                                    ?: throw SourceResolutionException("No connection", retryable = true)
+                            } else resolver.resolve(deferredTrack)
+                        }
                     }
                     val data = ResolvingDataSource.Factory(DefaultDataSource.Factory(this@EchoPlaybackService)) { spec ->
                         try {
@@ -183,15 +206,12 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                             spec.withUri(Uri.parse(source.uri)).withAdditionalHeaders(source.headers)
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
-                            val message = (error as? YouTubeRequestException)?.message
-                                ?: "Online audio could not be loaded. Check your connection, retry, or update Echo if this keeps happening."
-                            scope.launch { session.sendError(SessionError(SessionError.ERROR_IO, message)) }
-                            // Provider exceptions may contain signed URLs; expose only an actionable message.
-                            throw SourceResolutionException(message)
+                            // Never pass raw provider causes or signed URLs to controllers.
+                            throw error as? SourceResolutionException ?: SourceResolutionException.from(error)
                         }
                     }
                     return DefaultMediaSourceFactory(this@EchoPlaybackService)
-                        .setDataSourceFactory(data).setLoadErrorHandlingPolicy(EchoLoadErrorPolicy())
+                        .setDataSourceFactory(data).setLoadErrorHandlingPolicy(EchoLoadErrorPolicy(cache))
                         .createMediaSource(mediaItem)
                 }
                 val source = mediaItem.localConfiguration?.tag as? PlayableSource
@@ -230,7 +250,10 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
             offline.settings.map { it.offlineOnly }.distinctUntilChanged().collect { offlineOnly ->
                 if (offlineOnly) {
                     val tag = player.currentMediaItem?.localConfiguration?.tag
-                    if (tag is Track || tag is PlayableSource && Uri.parse(tag.uri).scheme == "https") player.stop()
+                    if (tag is Track || tag is PlayableSource && Uri.parse(tag.uri).scheme == "https") {
+                        resetRecovery()
+                        player.stop()
+                    }
                 }
             }
         }
@@ -256,21 +279,30 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 }
                 listeningTracker.transition(mediaItem?.mediaId, player.duration, SystemClock.elapsedRealtime(), outcome,
                     replacement = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
-                if (mediaItem?.mediaId != lastPlaybackId) {
-                    recoveryAttempts = 0
-                    recoveryJob?.cancel()
-                    lastPlaybackId = mediaItem?.mediaId
+                resetRecovery()
+                // Skipping after a fatal load error changes windows but leaves Media3 idle.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && player.playWhenReady &&
+                    player.playbackState == Player.STATE_IDLE && player.playerError != null && !connectedOwnsPlayback()) {
+                    player.prepare()
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 v2TransportRevision++
                 listeningTracker.playing(player.currentMediaItem?.mediaId, player.duration, isPlaying, SystemClock.elapsedRealtime())
-                if (isPlaying) recoveryAttempts = 0
+                if (isPlaying) resetRecovery()
                 finishTaskRemovalIfIdle()
             }
 
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { queueRestoreRevision++; finishTaskRemovalIfIdle() }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                queueRestoreRevision++
+                if (!playWhenReady && recoveryJob != null) resetRecovery()
+                // A fast disconnected prepare can fail before the controller's play arrives.
+                if (playWhenReady && player.playbackState == Player.STATE_IDLE &&
+                    player.playerError?.resolutionFailure()?.retryable == true && recoveryJob == null &&
+                    !connectedOwnsPlayback() && !offline.settings.value.offlineOnly) player.prepare()
+                finishTaskRemovalIfIdle()
+            }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 queueRestoreRevision++
@@ -284,50 +316,51 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
 
             override fun onPlayerError(error: PlaybackException) {
                 listeningTracker.error(SystemClock.elapsedRealtime())
-                if (error.isSourceResolutionFailure()) {
-                    recoveryJob?.cancel()
+                recoveryJob?.cancel()
+                recoveryJob = null
+                val failedItem = player.currentMediaItem ?: return
+                val provider = (failedItem.localConfiguration?.tag as? Track)?.provider
+                val online = provider == "youtube"
+                val http = error.httpResponseError()?.responseCode
+                val resolution = error.resolutionFailure()
+                val refresh = recovery.canRefresh(provider, http)
+                val transient = when {
+                    resolution != null -> !error.isTerminalSourceFailure()
+                    http != null -> isTransientHttpStatus(http) || refresh
+                    else -> error.errorCode in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+                }
+                val wait = recoveryDelayMs(if (refresh) 1 else recovery.attempts + 1, online, player.playWhenReady)
+                if (transient && !player.playWhenReady && !connectedOwnsPlayback()) {
+                    playbackNotice("Playback interrupted. Tap Play to retry.")
                     return
                 }
-                val http = error.httpResponseError()
-                val refreshExpiredSource = shouldRefreshOnlineSource(
-                    (player.currentMediaItem?.localConfiguration?.tag as? Track)?.provider,
-                    http?.responseCode, recoveryAttempts,
-                )
-                if (http != null && !isTransientHttpStatus(http.responseCode) && !refreshExpiredSource) {
-                    recoveryJob?.cancel()
-                    val retryAfter = http.headerFields.entries.firstOrNull { it.key.equals("Retry-After", true) }
-                        ?.value?.firstOrNull()?.take(100)
-                    val message = when (http.responseCode) {
-                        429 -> "The audio source rate limited playback (HTTP 429). " +
-                            (retryAfter?.let { "Wait before retrying. Retry-After: $it." } ?: "Wait before retrying.")
-                        401 -> "The audio source requires authentication (HTTP 401). Reconnect the source before retrying."
-                        403 -> "The audio source denied access (HTTP 403). Check source permissions before retrying."
-                        else -> "The audio source rejected playback (HTTP ${http.responseCode}). No automatic retry."
+                if (!transient || wait == null || connectedOwnsPlayback() || offline.settings.value.offlineOnly) {
+                    val message = when (http) {
+                        429 -> "Too many requests (HTTP 429). Wait before retrying."
+                        401 -> "Sign-in required (HTTP 401). Reconnect the source."
+                        403 -> "Stream denied (HTTP 403). Tap Play to try again."
+                        null -> resolution?.message ?: "Playback stopped. Check the source and tap Play."
+                        else -> "Stream rejected (HTTP $http). Tap Play to retry."
                     }
+                    playbackNotice(message)
                     session.sendError(SessionError(SessionError.ERROR_IO, message))
                     return
                 }
-                if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && http == null) {
-                    recoveryJob?.cancel()
-                    return
-                }
-                if (error.errorCode !in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-                        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
-                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED) || recoveryAttempts >= 2) return
-                val failedItem = player.currentMediaItem ?: return
-                val index = player.currentMediaItemIndex
-                val position = player.currentPosition
-                val attempt = ++recoveryAttempts
-                recoveryJob?.cancel()
+                recovery.scheduled(refresh)
+                val reason = http?.let { "Stream error (HTTP $it)" } ?: "Connection interrupted"
+                playbackNotice("$reason · Retrying in ${wait / 1000}s", retrying = true)
                 recoveryJob = scope.launch {
-                    delay(attempt * 1_000L)
-                    val track = repository.tracks.first().find { it.id == failedItem.mediaId } ?: return@launch
-                    val replacement = resolve(track) ?: return@launch
-                    if (player.currentMediaItem != failedItem || player.currentMediaItemIndex != index) return@launch
-                    // A fresh MediaSource also drops its cached signed URL after the one allowed 403 refresh.
-                    player.replaceMediaItem(index, replacement)
-                    player.seekTo(index, position)
+                    delay(wait)
+                    if (!player.playWhenReady || player.currentMediaItem != failedItem || player.playerError !== error ||
+                        offline.settings.value.offlineOnly || connectedOwnsPlayback()) {
+                        resetRecovery()
+                        return@launch
+                    }
+                    // The load policy discarded the rejected URL. Reprepare in place so even
+                    // duplicate entries retain their position, shuffle order and occurrence.
+                    playbackNotice("$reason · Reconnecting…", retrying = true)
                     player.prepare()
                 }
             }
@@ -369,6 +402,8 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         startupRestoreJob = scope.launch {
             delay(150)
             try {
+                // A controller may already have installed and persisted a new queue during startup.
+                if (player.mediaItemCount != 0) return@launch
                 val savedIds = preferences.getString("ids", null)
                 if ((savedIds.isNullOrBlank() || savedIds.trim() == "[]") && readActiveTransfer() == null) return@launch
                 val restored = resumeQueue()
@@ -378,7 +413,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                session.sendError(SessionError(SessionError.ERROR_IO,
+                if (player.mediaItemCount == 0) session.sendError(SessionError(SessionError.ERROR_IO,
                     "The saved queue could not be restored. Select a song to start a new queue."))
             } finally { startupRestoreJob = null }
         }
@@ -463,8 +498,8 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                     state.fence.queueRevision.toString())
             },
             executeCommand = { command -> withContext(Dispatchers.Main.immediate) { executeConnectedV1(command, email) } },
-            v2Participation = { v2PreparingOperationId != null || v2Stage != null || v2ActivatingOperationId != null || v2Group != null },
-            controlEnabled = { v2PreparingOperationId == null && v2Stage == null && v2ActivatingOperationId == null && v2Group == null },
+            v2Participation = ::connectedOwnsPlayback,
+            controlEnabled = { !connectedOwnsPlayback() },
         )
         val v2 = ConnectedPlaybackV2Client(
             databaseUrl = dev.echo.data.firebase.EchoFirebaseProject.realtimeDatabaseUrl,
@@ -553,11 +588,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         val mediaId = primary.currentMediaItem?.mediaId
         listeningTracker.transition(mediaId, primary.duration, SystemClock.elapsedRealtime(),
             ListeningEventType.INTERRUPTED, replacement = true)
-        if (mediaId != lastPlaybackId) {
-            recoveryAttempts = 0
-            recoveryJob?.cancel()
-            lastPlaybackId = mediaId
-        }
+        resetRecovery()
     }
 
     override suspend fun fence(): EngineFence = withContext(Dispatchers.Main.immediate) {
@@ -1331,12 +1362,13 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
 
         override fun onPlayerCommandRequest(mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
             playerCommand: Int): Int {
-            if ((v2Group != null || v2PreparingOperationId != null || v2Stage != null || v2ActivatingOperationId != null) && playerCommand in setOf(
+            if (connectedOwnsPlayback() && playerCommand in setOf(
                     Player.COMMAND_PLAY_PAUSE, Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
                     Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                     Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD,
                     Player.COMMAND_SET_REPEAT_MODE, Player.COMMAND_SET_SHUFFLE_MODE,
                     Player.COMMAND_CHANGE_MEDIA_ITEMS, Player.COMMAND_PREPARE)) return SessionResult.RESULT_ERROR_NOT_SUPPORTED
+            if (playerCommand == Player.COMMAND_STOP) resetRecovery()
             return SessionResult.RESULT_SUCCESS
         }
 
@@ -1475,7 +1507,6 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 check(v2Group == null && v2PreparingOperationId == null && v2Stage == null && v2ActivatingOperationId == null) {
                     "Leave or finish connected playback before changing this queue"
                 }
-                recoveryJob?.cancel()
                 editQueue(player, repository, customCommand.customAction, args, ::resolve)
                 SessionResult(SessionResult.RESULT_SUCCESS)
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -1545,7 +1576,6 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
 
         override fun onAddMediaItems(mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> = scope.future {
-            recoveryJob?.cancel()
             val all = repository.tracks.first().associateBy(Track::id)
             val result = mutableListOf<MediaItem>()
             for (item in mediaItems) {
@@ -1583,6 +1613,8 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
 internal class PlaybackSourceCache(private val resolve: () -> PlayableSource?) {
     private var source: PlayableSource? = null
 
+    @Synchronized fun invalidate() { source = null }
+
     @Synchronized fun get(now: Long): PlayableSource {
         source?.takeIf { val expiry = it.expiresAt; expiry == null || expiry > now + 30_000 }?.let { return it }
         return (resolve() ?: throw IOException("No playable online source"))
@@ -1590,8 +1622,18 @@ internal class PlaybackSourceCache(private val resolve: () -> PlayableSource?) {
     }
 }
 
-internal fun shouldRefreshOnlineSource(provider: String?, status: Int?, attempts: Int): Boolean =
-    provider == "youtube" && status == 403 && attempts == 0
+internal class StreamRecovery {
+    var attempts = 0
+        private set
+
+    private var refreshed = false
+
+    fun canRefresh(provider: String?, status: Int?) = !refreshed && provider == "youtube" && status == 403
+
+    fun scheduled(refresh: Boolean) {
+        if (refresh) refreshed = true else attempts++
+    }
+}
 
 internal fun qualifiedPlayIncreases(previous: Map<String, Int>?, current: Map<String, Int>): Set<String> =
     if (previous == null) emptySet() else current.filter { (id, count) -> count > (previous[id] ?: 0) }.keys

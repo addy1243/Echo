@@ -69,7 +69,11 @@ class OfflineRepository @Inject constructor(@ApplicationContext private val cont
             it.name.endsWith(".audio") && songs.value.none { song -> song.status == "saved" && offlineFileName(song.trackId) == it.name } }
             ?.forEach(File::delete)
         context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onLost(network: Network) = stopAutomaticTransfers()
+            override fun onAvailable(network: Network) = youtube.onDefaultNetworkChanged()
+            override fun onLost(network: Network) {
+                youtube.onDefaultNetworkChanged()
+                stopAutomaticTransfers()
+            }
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                 if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
                     !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) stopAutomaticTransfers()
