@@ -33,6 +33,8 @@ internal class YouTubeDownloader(private val client: OkHttpClient = OkHttpClient
         }.build()) : Downloader() {
     @Volatile internal var speculativeToken: SpeculativeExtractionToken? = null
 
+    internal fun evictIdleConnections() = client.connectionPool.evictAll()
+
     override fun execute(request: Request): Response {
         val url = request.url().toHttpUrlOrNull()
         if (url == null || !trustedYouTubeRequestUrl(url))

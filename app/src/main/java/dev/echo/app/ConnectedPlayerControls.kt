@@ -135,6 +135,8 @@ internal fun ConnectedPlayerControls(
         selectedId != null && freshTarget?.player?.title == null -> "Controlling $targetLabel · Ready"
         selectedId != null -> "${if (target?.player?.isPlaying == true) "Playing on" else "Paused on"} $targetLabel"
         vm.current == null -> "Controlling This phone"
+        vm.playbackNotice != null -> vm.playbackNotice.orEmpty()
+        vm.buffering -> "Buffering on This phone"
         vm.playing -> "Playing on This phone"
         else -> "Paused on This phone"
     }
@@ -630,7 +632,7 @@ internal fun ConnectedPlayerControls(
     }
     Column(Modifier.fillMaxWidth().testTag("connected-full-controls")) {
             Text(status, Modifier.fillMaxWidth().padding(bottom = 5.dp).testTag("connected-player-status"), style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (selectedId == null && !groupFocused && vm.playbackNotice != null) 3 else 1, overflow = TextOverflow.Ellipsis)
             focusStrip()
             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
             actions()

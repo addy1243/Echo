@@ -116,7 +116,7 @@ internal suspend fun editQueue(player: ExoPlayer, library: LibraryRepository, ac
         }
         player.addMediaItems(items)
         extended?.let { player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(it.toIntArray(), 0L)) }
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (player.playbackState == Player.STATE_IDLE && player.playerError == null) player.prepare()
     } else {
         if (count == 0) player.setMediaItem(items.single())
         else {

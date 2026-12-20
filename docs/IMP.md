@@ -23,6 +23,8 @@ Updated 2026-12-16. Search by `###` heading rather than reading the whole file. 
 
 ## Playback, queue & connected devices
 
+- Android independent YouTube playback retries transient outages while Play remains requested, even with the screen off. Show retry status and preserve the current queue occurrence and position. Back off from 1, 3 and 6 seconds to at most 60 seconds between attempts. Allow one separate HTTP 403 stream refresh per interruption; do not loop on denials or rate limits.
+
 ### Queue & recording identity
 - Keep `Track` ID separate from queue occurrence ID. Preserve duplicate occurrences, actual shuffle/repeat-all traversal, stale-revision guards, and paused queue restoration.
 - Never silently substitute unavailable/non-portable recordings (`Move` requires portable YouTube IDs, supports up to 500 occurrences, and never rewrites saved playlists).

@@ -24,6 +24,8 @@ internal data class PlayerPresentationState(
     val reconnecting: Boolean,
     val independentDevices: List<ConnectedDevice>,
     val localMediaItemId: String?,
+    val playbackNotice: String? = null,
+    val retrying: Boolean = false,
 ) {
     val hasCurrentSong: Boolean get() = when {
         remote != null -> !remote.player.trackId.isNullOrBlank()
@@ -205,5 +207,7 @@ private fun buildPlayerPresentation(
         reconnecting = remoteSelected && liveRemote == null,
         independentDevices = independentDevices,
         localMediaItemId = vm.current?.mediaId,
+        playbackNotice = vm.playbackNotice.takeIf { !remoteSelected && group == null },
+        retrying = !remoteSelected && group == null && vm.retrying,
     )
 }
