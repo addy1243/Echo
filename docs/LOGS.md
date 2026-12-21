@@ -5,7 +5,9 @@ Keep the **three latest** completed sessions only (concise bullets: Changed, Ver
 ## 2026-12-21 — Combined 0.2.13 release preparation
 - **Changed** — Isolated the release from mixed worktrees, updated Android to code 22 and Windows to 0.2.13, and included native Windows core tests and both corresponding source packages in production verification.
 - **Verified** — Prior Latest v0.2.12 and main b040212 checked. Notice and source packager self-tests, core tests and all 17 relay/contract checks passed locally with the release source list.
-- **Next** — Verify signed artifacts, live source-list parity and issue refresh, and complete native acceptance before publishing. Preserve previous releases.
+- **Verification follow-up** — Both workflows targeted `ff15e52`. Windows run 50830245846 passed including MSI identity, VLC and sources. Android run 50830234229 stopped on the shared activation timing test; locally reproduced line 464 then passed unchanged standalone and full data suite with one worker. Retry dispatched without relaxing checks. Worker `0fffff1f-f581-4dd8-9e1b-8d575513125e` at 100% includes both new source names; TLS and binding metadata verified.
+- **Correction** — The retry failed in the release variant of the same test. Both fake players defaulted to legacy activation despite the shared deadline assertion. Advertised Sync on those two fixtures only; the focused debug and release tests passed with the original 300 ms bound. No runtime changes.
+- **Next** — Rebuild both workflows from the corrected commit, verify downloaded packages, live issue refresh, paired presence and native acceptance before publishing. Preserve previous releases.
 
 ## 2026-12-21 — Dual-schema Worker rollout and isolated process checks
 - **Changed** — Deployed the authorized compatible Worker, including a fixed Stage synthetic label. Added a three-process queue ownership/revocation test. No app release, billing change or production client enablement.

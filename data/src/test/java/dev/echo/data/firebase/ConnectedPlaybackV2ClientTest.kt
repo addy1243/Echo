@@ -439,9 +439,13 @@ class ConnectedPlaybackV2ClientTest {
         val targetQueue = TransferQueue(listOf(
             QueueOccurrence("00000000-0000-4000-8000-000000000101", targetRecording)), RepeatModeV2.OFF, false)
         val sourceBridge = FakeBridge("source-session", sharedQueue, initialPlaying = true, events = events).apply {
+            // Both peers must advertise Sync to receive a common activation deadline.
+            syncSupported = true
             setPlayback(42_000, true)
         }
-        val targetBridge = FakeBridge("target-session", targetQueue, initialPlaying = false, events = events)
+        val targetBridge = FakeBridge("target-session", targetQueue, initialPlaying = false, events = events).apply {
+            syncSupported = true
+        }
         val http = OkHttpClient.Builder().addInterceptor(db.interceptor).build()
         fun client(id: String, bridge: FakeBridge) = ConnectedPlaybackV2Client(
             "https://echo-85da4-default-rtdb.asia-southeast1.firebasedatabase.app", id, id,
