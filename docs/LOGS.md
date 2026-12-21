@@ -2,17 +2,17 @@
 
 Keep the **three latest** completed sessions only (concise bullets: Changed, Verified, Next).
 
-## 2026-12-20 — Android playback recovery and Standby integration
-- **Changed** — Retry interrupted YouTube streams in place and expose recovery status. Combined #8 and #9 locally, reconciling the rolling work log.
-- **Verified** — 143 combined app, playback and provider JVM tests passed. Stage app and test APKs built and app signature verified. Earlier API 35 emulator runs resumed after screen-off route loss between Wi-Fi and simulated mobile in both directions.
-- **Next** — Check slow startup and extended Doze. No physical handoff verified.
+## 2026-12-21 — Combined 0.2.13 release preparation
+- **Changed** — Isolated the release from mixed worktrees, updated Android to code 22 and Windows to 0.2.13, and included native Windows core tests and both corresponding source packages in production verification.
+- **Verified** — Prior Latest v0.2.12 and main b040212 checked. Notice and source packager self-tests, core tests and all 17 relay/contract checks passed locally with the release source list.
+- **Next** — Verify signed artifacts, live source-list parity and issue refresh, and complete native acceptance before publishing. Preserve previous releases.
 
-## 2026-12-20 — Standby pre-merge verification
-- **Changed** — Reject CSS image-set imports, prevent slow retries starving later covers, and cancel artwork when Canvas closes. Test settings via the control action and check for residual wallpaper across the frame instead of sampling a moving clock glyph.
-- **Verified** — Stage app and test APKs built; 75 JVM tests passed including accent-only CSS spacing and case handling. Before the final accent detection change, five targeted API 35 tests passed at 1080×2340, 440 dpi, including artwork cancellation, wallpaper clearing and settings persistence. Reviewed portrait Android renders and landscape Aurora in a browser.
-- **Next** — Check physical-device battery usage and OEM screen timeout behavior before release.
+## 2026-12-21 — Dual-schema Worker rollout and isolated process checks
+- **Changed** — Deployed the authorized compatible Worker, including a fixed Stage synthetic label. Added a three-process queue ownership/revocation test. No app release, billing change or production client enablement.
+- **Verified** — Worker `8744aaf9-ba02-41d0-a11a-d3ea8becd8f5` at 100%, REPORTS, secret name and redirect flag confirmed. One synthetic Android v2 POST (-90003) returned 202 with verified TLS, no redirect. Issue #11 still had two examples during cooldown. Core including separate JVMs passed on Linux; all 17 Worker/contract tests passed including mocked PATCH after 24 hours.
+- **Next** — Read-only verification scheduled Dec 22 at 19:19 IST. Do not resend. Test on native Windows and compare generated source allowlists from the final tracked client tree before shipping.
 
-## 2026-12-20 — Landscape Standby and short delay
-- **Changed** — Landscape Mural fits the complete cover beside time and captions. Clock pairs a circular dial with digital time. Added an opt-in 20-second foreground delay independent of rotation.
-- **Verified** — 72 Stage JVM tests passed. On API 35, confirmed both layouts and automatic entry between 17 and 23 seconds at stock density. Three render tests passed there; the settings test lost its screen with the paused player present. All four passed at 345 dpi; restored 440 dpi.
-- **Next** — Check settings test hit targets with a paused queue and test against a physical phone’s 30-second screen timeout.
+## 2026-12-21 — Stage build device verification and scheduled grouping
+- **Changed** — Extracted the shared Android hardware reader and exercised it in `StageDiagnosticsTest` using a disposable queue, no network client and no global uploader. Left the existing AVD unchanged after detecting a signer mismatch.
+- **Verified** — Stage and test APKs built, Stage unit tests and release Kotlin compilation passed. Fresh scratch API 35 emulator initially timed out during startup (ANR); unchanged build passed awake and asleep with and without battery exemption while asleep. Restored original exemption and wakefulness, checked UIDs. All 16 relay/contract tests passed. GitHub readback found exactly one [#11](https://github.com/addy1243/Echo/issues/11) containing both synthetic codes (-90001, -90002); no production endpoint variable.
+- **Next** — Verify issue refresh and compatible relay deployment before approving client rollout. No physical device, production release or new public submission in this phase.

@@ -2,6 +2,9 @@
 
 package dev.echo.app
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -89,6 +92,7 @@ internal fun SpotifyDataScreen(onSearch: (String) -> Unit) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            Diagnostics.error(Area.IMPORT, failure)
             error = failure.message ?: "Saved Spotify archives couldn't be listed"
         } finally {
             listing = false
@@ -114,6 +118,7 @@ internal fun SpotifyDataScreen(onSearch: (String) -> Unit) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            Diagnostics.error(Area.IMPORT, failure)
             if (selectedHash == hash) error = failure.message ?: "This Spotify archive couldn't be verified or read"
         } finally {
             if (selectedHash == hash) reading = false

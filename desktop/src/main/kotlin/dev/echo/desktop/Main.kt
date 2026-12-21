@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import kotlinx.coroutines.flow.first
 import java.awt.AWTEvent
 import java.awt.KeyboardFocusManager
@@ -170,6 +174,24 @@ internal fun desktopLibraryPath(dataDirectory: java.nio.file.Path, stagingMode: 
 
 internal fun desktopUpdatesEnabled(stagingMode: Boolean, liveStage: Boolean): Boolean = !stagingMode && !liveStage
 
+internal fun desktopDiagnosticsAllowed(stagingMode: Boolean, liveStage: Boolean, os: String, launcher: String?): Boolean =
+    !stagingMode && !liveStage && os.startsWith("Windows ") &&
+        launcher?.substringAfterLast('\\')?.substringAfterLast('/').equals("EchoMusic.exe", ignoreCase = true)
+
+private fun installDesktopDiagnostics(directory: java.nio.file.Path, stagingMode: Boolean, liveStage: Boolean) {
+    if (!desktopDiagnosticsAllowed(stagingMode, liveStage, System.getProperty("os.name", ""),
+            System.getProperty("jpackage.app-path"))) return
+    // A missing or unreadable optional resource must not block startup.
+    runCatching {
+        val endpoint = DesktopLibrary::class.java.getResourceAsStream("/echo-diagnostics-endpoint.txt")
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (endpoint.isNotEmpty()) {
+            Diagnostics.install(directory.resolve("diagnostics").toFile(), "windows", DESKTOP_VERSION,
+                System.getProperty("os.version", "").substringBefore('.').toIntOrNull() ?: 0, endpoint)
+        }
+    }
+}
+
 internal fun desktopScreensaverPreferencesPath(libraryFile: java.nio.file.Path, stagingMode: Boolean): java.nio.file.Path =
     libraryFile.resolveSibling(if (stagingMode) "stage-screensaver.json" else "screensaver.json")
 
@@ -212,18 +234,22 @@ internal fun launchDesktop(stagingMode: Boolean, liveStage: Boolean = false) = a
     val singleInstance = remember(libraryFile, dataDirectory, stagingMode, liveStage) {
         DesktopSingleInstance.acquire(libraryFile, dataDirectory.resolve("instances"),
             if (liveStage) "stage-live" else if (stagingMode) "stage" else "production") { showWindow(); activation++ }
+            ?.also { installDesktopDiagnostics(dataDirectory, stagingMode, liveStage) }
     }
     DisposableEffect(singleInstance) { onDispose { singleInstance?.close() } }
     if (singleInstance == null) {
         LaunchedEffect(Unit) { exitApplication() }
         return@application
     }
+    LaunchedEffect(windowVisible, windowState.isMinimized) {
+        Diagnostics.event(if (windowVisible && !windowState.isMinimized) Step.FOREGROUND else Step.BACKGROUND)
+    }
     val preferences = remember(dataDirectory) { DesktopPreferences(dataDirectory.resolve("appearance.json"), dataDirectory.resolve("preferences.json")) }
     var artworkUri by remember { mutableStateOf<String?>(null) }
     var videoAccentArgb by remember { mutableStateOf<Int?>(null) }
     val startup = remember(libraryFile) { runCatching {
         DesktopLibrary(libraryFile)
-    } }
+    }.onFailure { Diagnostics.error(Area.LIBRARY, it) } }
     val store = startup.getOrNull()
     val provider = remember { YouTubeProvider() }
     val offline = remember(dataDirectory) { DesktopOfflineRepository(provider, dataDirectory.resolve("offline-audio")) }
@@ -330,12 +356,13 @@ internal fun launchDesktop(stagingMode: Boolean, liveStage: Boolean = false) = a
                 ownerScreenBounds = { window.graphicsConfiguration.bounds },
                 onArtwork = { artworkUri = it }, onVideoAccent = { videoAccentArgb = it })
             else Surface(Modifier.fillMaxSize(), color = Canvas) {
-                Column(Modifier.padding(60.dp), verticalArrangement = Arrangement.Center) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(60.dp), verticalArrangement = Arrangement.Center) {
                     Text("Your library needs attention", fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text("Echo could not read its saved library. The original file has been preserved.\n\n" +
                         (startup.exceptionOrNull()?.message ?: "Unknown library error") +
                         "\n\nLibrary: " + libraryFile,
                         modifier = Modifier.padding(vertical = 24.dp))
+                    if (Diagnostics.available) DesktopDiagnosticsSettings()
                     Button(onClick = quit) { Text("Quit Echo Music") }
                 }
             }
@@ -344,6 +371,32 @@ internal fun launchDesktop(stagingMode: Boolean, liveStage: Boolean = false) = a
 }
 
 fun main() = launchDesktop(stagingMode = false)
+
+@Composable
+private fun DesktopDiagnosticsSettings() {
+    var enabled by remember { mutableStateOf(Diagnostics.enabled) }
+    var failed by remember { mutableStateOf(false) }
+    var cleanupPending by remember { mutableStateOf(Diagnostics.cleanupPending) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Error reporting", style = MaterialTheme.typography.titleMedium)
+        Text("If you turn this on, Echo automatically sends reports to a relay that groups errors into public GitHub issues. " +
+            "Reports include error codes, exception types, app stack locations, Echo version, Windows major version " +
+            "and recent technical events. They exclude account and song details and error messages. " +
+            "Cloudflare sees your IP in transit. Turning this off stops reporting and clears queued reports. Reports already sent may remain public.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Share error reports publicly", modifier = Modifier.weight(1f))
+            Switch(checked = enabled, onCheckedChange = { requested ->
+                enabled = Diagnostics.setEnabled(requested)
+                failed = enabled != requested
+                cleanupPending = Diagnostics.cleanupPending
+            },
+                modifier = Modifier.semantics { contentDescription = "Share error reports publicly" })
+        }
+        if (failed) Text("Could not save this choice. Try again.", color = MaterialTheme.colorScheme.error)
+        if (cleanupPending) Text("Reporting is off. Some local reports could not be deleted. Echo will retry at startup.", color = MaterialTheme.colorScheme.error)
+    }
+}
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
@@ -453,7 +506,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             library = withContext(Dispatchers.IO) { store.snapshot() }
             linkedErrors = linkedErrors - id
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { linkedErrors = linkedErrors + (id to (failure.message ?: "Refresh failed; the saved copy was kept")) }
+        catch (failure: Exception) { Diagnostics.error(Area.IMPORT, failure); linkedErrors = linkedErrors + (id to (failure.message ?: "Refresh failed; the saved copy was kept")) }
         finally { linkedMutex.unlock() }
     }
     LaunchedEffect(store, stagingMode, downloads.offlineOnly) {
@@ -515,21 +568,21 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
     fun disk(action: () -> Unit) { scope.launch {
         try { library = withContext(Dispatchers.IO) { action(); store.snapshot() } }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { notice = e.message ?: "The library could not be saved" }
+        catch (e: Exception) { Diagnostics.error(Area.LIBRARY, e); notice = e.message ?: "The library could not be saved" }
     } }
     fun accountAction(action: suspend () -> Unit) {
         if (accountJob?.isActive == true) return
         accountJob = scope.launch {
             try { action() }
             catch (e: CancellationException) { throw e }
-            catch (_: Exception) { notice = "The account operation could not finish. Your local library is preserved." }
+            catch (e: Exception) { Diagnostics.error(Area.ACCOUNT, e); notice = "The account operation could not finish. Your local library is preserved." }
         }
     }
     LaunchedEffect(account.email) {
         automaticSync = false
         if (account.email != null) try {
             automaticSync = withContext(Dispatchers.IO) { firebase.automaticEnabled() }
-        } catch (_: Exception) { notice = "The saved sync preference could not be read. Automatic sync is off." }
+        } catch (e: Exception) { Diagnostics.error(Area.SYNC, e); notice = "The saved sync preference could not be read. Automatic sync is off." }
     }
     LaunchedEffect(account.email, automaticSync) {
         if (!stagingMode && account.email != null && automaticSync) while (true) {
@@ -550,6 +603,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
         results = emptyList()
         playlistResults = emptyList()
         searchJob = scope.launch {
+            Diagnostics.event(Step.SEARCH)
             searching = true
             try {
                 if (searchPlaylists) {
@@ -561,7 +615,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                 }
             }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (ticket == searchGeneration) { notice = e.message ?: "Search failed"; results = emptyList(); playlistResults = emptyList() } }
+            catch (e: Exception) { if (ticket == searchGeneration) { Diagnostics.error(Area.SEARCH, e); notice = e.message ?: "Search failed"; results = emptyList(); playlistResults = emptyList() } }
             finally { if (ticket == searchGeneration) searching = false }
         }
     }
@@ -804,20 +858,24 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                 device.id == member.deviceId && device.sessionId == member.sessionId && "sync" in device.capabilities
             }) }
     } == true
+    fun connectedFailure(failure: Throwable) {
+        Diagnostics.error(Area.CONNECTED, failure)
+        notice = failure.message
+    }
     val moveTo: (String) -> Unit = { id -> scope.launch {
         if (stageLiveLocal) { notice = "Select a demo recording before moving Stage playback."; return@launch }
-        runCatching { connectedPlayback.moveTo(id, true) }.onFailure { notice = it.message }
+        runCatching { connectedPlayback.moveTo(id, true) }.onFailure(::connectedFailure)
     } }
     val startTogether: (List<String>, Map<String, String>, Boolean) -> Unit = { ids, sessions, replace -> scope.launch {
         runCatching { connectedPlayback.startTogether(ids, replacePlaying = replace, expectedTargetSessions = sessions) }
             .onSuccess { if (stageLiveLocal) { player.pause(); stageLiveLocal = false } }
-            .onFailure { notice = it.message }
+            .onFailure(::connectedFailure)
     } }
     val restorePrevious: () -> Unit = { scope.launch {
-        runCatching { connectedPlayback.restoreLatestDisplacedPaused() }.onFailure { notice = it.message }
+        runCatching { connectedPlayback.restoreLatestDisplacedPaused() }.onFailure(::connectedFailure)
     } }
     val requestGroupAction: (dev.echo.data.firebase.GroupActionV2) -> Unit = { action -> scope.launch {
-        runCatching { connectedPlayback.requestGroup(action) }.onFailure { notice = it.message }
+        runCatching { connectedPlayback.requestGroup(action) }.onFailure(::connectedFailure)
     } }
     fun focusPlayer(device: ConnectedDevice?) {
         if (device == null) {
@@ -863,7 +921,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             fresh.player.trackRevision != target.player.trackRevision || fresh.player.queueRevision != target.player.queueRevision) return
         scope.launch {
             try { connectedPlayback.sendCommand(fresh, action, position) }
-            catch (_: Exception) { notice = "The remote command could not be sent. Check the device and account connection." }
+            catch (e: Exception) { Diagnostics.error(Area.CONNECTED, e); notice = "The remote command could not be sent. Check the device and account connection." }
         }
     }
     fun focusedPlaybackRoute() = desktopFocusedPlaybackRoute(
@@ -978,7 +1036,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { notice = error.message ?: "The focused player could not start this queue" }
+            catch (error: Exception) { Diagnostics.error(Area.CONNECTED, error); notice = error.message ?: "The focused player could not start this queue" }
         }
         return true
     }
@@ -1059,7 +1117,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                 }
                 recommendedIds = mixed.queue.filter { candidate -> original.none { it.id == candidate.id } }.map { it.id }.toSet()
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { notice = e.message ?: "Related songs could not be found. Your queue is unchanged." }
+            catch (e: Exception) { Diagnostics.error(Area.SEARCH, e); notice = e.message ?: "Related songs could not be found. Your queue is unchanged." }
             finally { smartBusy = false }
         }
     }
@@ -1142,7 +1200,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                 onGroupSeek = { target, position -> scope.launch { runCatching {
                     connectedPlayback.requestGroup(dev.echo.data.firebase.GroupActionV2.SEEK, position,
                         target.ref, target.timelineSequence, target.occurrenceId)
-                }.onFailure { notice = it.message } } },
+                }.onFailure(::connectedFailure) } },
                 onLocalVolume = { if (stageSimulator != null && !stageLiveLocal) stageSimulator.setLocalVolume(it) else player.setVolume(it) },
                 onLocalRepeat = { if (connectedV2.group == null) if (stageSimulator != null && !stageLiveLocal) stageSimulator.cycleLocalRepeat()
                     else player.setRepeatMode(DesktopRepeatMode.entries[(playback.repeatMode.ordinal + 1) % DesktopRepeatMode.entries.size]) },
@@ -1285,6 +1343,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                                             { preferences.updateStageVideoCachingEnabled(true) }, enabled = videoCacheAvailable, label = { Text("Audio and video") })
                                     }
                                 }
+                                if (Diagnostics.available) DesktopDiagnosticsSettings()
                                 stageScreensaverPreferences?.let {
                                     StageScreensaverSettings(it, !stageSaverActive && stageSaverCanvasRestored && stageSaverPlaybackReady,
                                         ::startStageScreensaver, stagingMode)
@@ -1296,7 +1355,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                                 try {
                                     withContext(Dispatchers.IO) { deleteDesktopSpotifyArchives(spotifyArchiveDirectory, store.file.resolveSibling("spotify-archives")) }
                                     notice = "Saved Spotify archives deleted from this laptop."
-                                } catch (e: Exception) { notice = e.message ?: "Saved Spotify archives could not be deleted" }
+                                } catch (e: Exception) { Diagnostics.error(Area.LIBRARY, e); notice = e.message ?: "Saved Spotify archives could not be deleted" }
                             } },
                         )
                     } else if (page == "Spotify archive") {
@@ -1348,7 +1407,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                                         library = withContext(Dispatchers.IO) { store.snapshot() }
                                         notice = "Recording matching finished. Ambiguous songs still need Find recording."
                                     } catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) { notice = e.message ?: "Matching failed. Playlist preserved." }
+                                    catch (e: Exception) { Diagnostics.error(Area.IMPORT, e); notice = e.message ?: "Matching failed. Playlist preserved." }
                                     finally { matchingProgress = null }
                                 }
                             }) { Text("Auto match") }
@@ -1421,7 +1480,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                                 onAdd = { addTrack = track }, onQueue = { changeFocusedQueue(listOf(track)) },
                                 onNext = { changeFocusedQueue(listOf(track), playNext = true) },
                                 onDownload = track.takeIf { it.provider == "youtube" }?.let { {
-                                    try { offline.download(it) } catch (e: Exception) { notice = e.message ?: "Download could not start" }
+                                    try { offline.download(it) } catch (e: Exception) { Diagnostics.error(Area.DOWNLOAD, e); notice = e.message ?: "Download could not start" }
                                 } },
                                 onFind = selectedPlaylist?.takeIf { desktopNeedsManualRecording(track) }?.let { playlist -> {
                                     recordingTarget = Triple(playlist.id, index, playlist.trackIds.toList())
@@ -1435,7 +1494,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                                         }
                                         recordingTarget = null; page = "playlist:${target.first}"
                                     } catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) { notice = e.message ?: "Recording could not be replaced" }
+                                    catch (e: Exception) { Diagnostics.error(Area.LIBRARY, e); notice = e.message ?: "Recording could not be replaced" }
                                 } } },
                                 onMatchLocal = selectedPlaylist?.let { playlist -> { scope.launch {
                                     val file = chooseFiles(false).firstOrNull() ?: return@launch
@@ -1642,7 +1701,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             onGroupSeek = { target, position -> scope.launch { runCatching {
                 connectedPlayback.requestGroup(dev.echo.data.firebase.GroupActionV2.SEEK, position,
                     target.ref, target.timelineSequence, target.occurrenceId)
-            }.onFailure { notice = it.message } } },
+            }.onFailure(::connectedFailure) } },
             onRemoteCommand = ::sendRemoteCommand,
             queueOpen = queueOpen, onToggleQueue = { queueOpen = !queueOpen },
             localVolume = playback.volume, localRepeat = playback.repeatMode.name.lowercase(), localSleep = playback.sleepRemainingMs,
@@ -1773,7 +1832,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
                     accountJob?.cancel()
                     if (cloudSync.busy) {
                         automaticSync = false
-                        scope.launch { try { firebase.setAutomatic(false) } catch (_: Exception) { notice = "Could not save the automatic sync preference." } }
+                        scope.launch { try { firebase.setAutomatic(false) } catch (e: Exception) { Diagnostics.error(Area.SYNC, e); notice = "Could not save the automatic sync preference." } }
                     }
                 }) { Text("Cancel") }
             } else {
@@ -1881,7 +1940,7 @@ private fun DesktopFullPlayer(
             remoteQueueLoading = true
             try { remoteQueue = onReadRemoteQueue(remoteDevice) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { remoteQueueError = failure.message ?: "Could not read the device queue" }
+            catch (failure: Exception) { Diagnostics.error(Area.CONNECTED, failure); remoteQueueError = failure.message ?: "Could not read the device queue" }
             finally { remoteQueueLoading = false }
         }
     }

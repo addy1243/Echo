@@ -1,5 +1,9 @@
 package dev.echo.playback
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import android.app.PendingIntent
 import android.net.ConnectivityManager
 import android.net.Uri
@@ -176,6 +180,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
         scope.launch {
             try { repository.recordListeningEvent(id, event, listened, duration) } catch (error: Exception) {
                 if (error is CancellationException) throw error
+                Diagnostics.error(Area.LIBRARY, error)
                 Log.w("EchoPlayback", "Could not record listening event")
             }
         }
@@ -295,6 +300,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                Diagnostics.event(if (playWhenReady) Step.PLAY else Step.PAUSE)
                 queueRestoreRevision++
                 if (!playWhenReady && recoveryJob != null) resetRecovery()
                 // A fast disconnected prepare can fail before the controller's play arrives.
@@ -306,22 +312,29 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 queueRestoreRevision++
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) Diagnostics.event(Step.SEEK)
                 if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) v2TransportRevision++
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> Diagnostics.event(Step.BUFFERING)
+                    Player.STATE_READY -> Diagnostics.event(Step.READY)
+                    Player.STATE_ENDED -> Diagnostics.event(Step.ENDED)
+                }
                 if (playbackState == Player.STATE_ENDED) listeningTracker.finish(ListeningEventType.COMPLETED, SystemClock.elapsedRealtime())
                 finishTaskRemovalIfIdle()
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val http = error.httpResponseError()?.responseCode
+                Diagnostics.error(Area.PLAYBACK, error, error.errorCode, http)
                 listeningTracker.error(SystemClock.elapsedRealtime())
                 recoveryJob?.cancel()
                 recoveryJob = null
                 val failedItem = player.currentMediaItem ?: return
                 val provider = (failedItem.localConfiguration?.tag as? Track)?.provider
                 val online = provider == "youtube"
-                val http = error.httpResponseError()?.responseCode
                 val resolution = error.resolutionFailure()
                 val refresh = recovery.canRefresh(provider, http)
                 val transient = when {
@@ -360,6 +373,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                     }
                     // The load policy discarded the rejected URL. Reprepare in place so even
                     // duplicate entries retain their position, shuffle order and occurrence.
+                    Diagnostics.event(Step.RETRY)
                     playbackNotice("$reason · Reconnecting…", retrying = true)
                     player.prepare()
                 }
@@ -413,6 +427,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
+                Diagnostics.error(Area.PLAYBACK, error)
                 if (player.mediaItemCount == 0) session.sendError(SessionError(SessionError.ERROR_IO,
                     "The saved queue could not be restored. Select a song to start a new queue."))
             } finally { startupRestoreJob = null }
@@ -480,6 +495,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
             return
         }
         if (connectedV1Job?.isActive == true && connectedV2Job?.isActive == true) return
+        Diagnostics.event(Step.CONNECT)
         val sessionProvider: suspend () -> dev.echo.data.firebase.FirebaseSession = {
             check(connectedParticipation.enabled && connectedParticipation.accountEmail.equals(email, true)) {
                 "Connected playback was disabled or the account changed"
@@ -516,6 +532,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 try { v1.run() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
+                    Diagnostics.error(Area.CONNECTED, error)
                     connectedParticipation.updateLegacyState(ConnectedPlaybackState(message = error.message ?: "Connected playback is unavailable."))
                 }
                 finally { collector.cancel(); if (connectedV1 === v1) connectedV1 = null }
@@ -529,6 +546,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 try { v2.run() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
+                    Diagnostics.error(Area.CONNECTED, error)
                     connectedParticipation.updateV2State(ConnectedPlaybackV2State(message = error.message ?: "Connected playback v2 is unavailable."))
                 }
                 finally { collector.cancel(); if (connectedV2 === v2) connectedV2 = null }
@@ -710,6 +728,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                         if (playbackState == Player.STATE_READY) ready.complete(Unit)
                     }
                     override fun onPlayerError(error: PlaybackException) {
+                        Diagnostics.error(Area.CONNECTED, error, error.errorCode, error.httpResponseError()?.responseCode)
                         ready.completeExceptionally(IllegalStateException("The recording could not be prepared on this device"))
                     }
                 }
@@ -1138,6 +1157,7 @@ class EchoPlaybackService : MediaLibraryService(), NativePlaybackBridgeV2 {
                 .putString("order", order.toString()).commit()) return false
         if (preserveActiveTransfer) return true
         runCatching { persistActiveTransfer() }.onFailure {
+            Diagnostics.error(Area.CONNECTED, it)
             if (v2Queue != null) runCatching { session.sendError(SessionError(SessionError.ERROR_IO,
                 "The shared queue could not be saved for playback recovery.")) }
         }

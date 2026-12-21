@@ -4,6 +4,8 @@ Updated 2026-12-16. Search by `###` heading rather than reading the whole file. 
 
 ## Current release & active work
 
+- **Candidate 0.2.13:** Android code 22 and Windows x64, including opt-in public diagnostics. Require source/installer verification, live issue refresh and native acceptance before publication. A candidate is not a released update.
+
 - **Published baseline:** Android `0.2.11/code21` (`dev.echo.music.v2`, [v0.2.11](releases/0.2.11.md), `85b68af572170e76188cbf011c3981856828058b`, alongside legacy `0.2.9/code20` `dev.echo.music`), Windows `0.2.12` ([v0.2.12](releases/0.2.12.md)) with bundled VLC 3.0.24. The [combined Latest release](https://github.com/addy1243/Echo/releases/tag/v0.2.12) includes both installers with their respective sources. Prior tags/assets are immutable.
 - **Release gates open:** Post-fix pre-sync paired presence on `dev.echo.music.v2`, and Windows interactive MSI install/upgrade/data preservation + fresh-profile sign-in.
 - **Mixed checkout rule:** Inspect `git status` and diff before editing; never blanket-stage, reset, commit, or publish without authorization.
@@ -11,6 +13,9 @@ Updated 2026-12-16. Search by `###` heading rather than reading the whole file. 
 ## User data, identity & security
 
 ### Preservation & privacy
+- Android hardware context requires fresh consent: publish only reviewed manufacturer/model pairs or OTHER, a system RAM range and Echo’s battery optimization exemption status. Do not send raw build strings, device names, exact memory, fingerprints or IDs. Explain the risk of recognizing rare combinations. No Windows hardware collection.
+- Validate report source locations on the client and relay, cancel outstanding uploads on revocation and surface failed consent changes or incomplete deletion. Keep the switch available during Windows library recovery. Public issue history cannot be recalled.
+- Production error reporting must be off by default and require explicit opt-in to **public** grouped GitHub Issues for the configured relay. Never submit raw logs, exception messages, account or media details, persistent identifiers or credentials. Opting out stops further collection and clears pending reports; previously submitted data may remain public. Keep Stage isolated. Use Cloudflare Workers Free with SQLite Durable Objects only. Verify plan, privacy and live delivery before shipping. No billing, production changes or releases without explicit approval.
 - Preserve local libraries, playlists, history, preferences, Android UID/signing identity, and Windows DPAPI credentials. Never uninstall Echo or clear app data.
 - Android verification is **emulator-only** (`echo-isolated-test`); access a physical phone only on explicit owner instruction.
 - Never log, commit, or package API/refresh tokens, OAuth JSON, signing keys, resolved audio URLs, private paths, or personal library contents. All created signing keys, credentials, and other sensitive secrets must be stored in GitHub repository secrets (e.g., `ECHO_RELEASE_KEYSTORE_BASE64`, `ECHO_RELEASE_KEY_ALIAS`, `ECHO_RELEASE_STORE_PASSWORD`, `ECHO_RELEASE_KEY_PASSWORD`) and never committed or documented with values.

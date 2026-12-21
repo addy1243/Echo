@@ -1,5 +1,8 @@
 package dev.echo.app.account
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -26,7 +29,7 @@ import kotlinx.coroutines.withContext
     LaunchedEffect(choice) {
         choice?.let {
             vm.accountChoiceLaunched()
-            try { chooser.launch(it) } catch (_: Exception) { vm.completeGoogleSignIn(null) }
+            try { chooser.launch(it) } catch (error: Exception) { Diagnostics.error(Area.ACCOUNT, error); vm.completeGoogleSignIn(null) }
         }
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -37,7 +40,7 @@ import kotlinx.coroutines.withContext
         resolution?.let {
             vm.driveResolutionLaunched()
             try { launcher.launch(it) }
-            catch (_: Exception) { vm.completeDriveAuthorization(false) }
+            catch (error: Exception) { Diagnostics.error(Area.ACCOUNT, error); vm.completeDriveAuthorization(false) }
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle

@@ -1,5 +1,8 @@
 package dev.echo.app
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -53,8 +56,11 @@ internal fun rememberCanvasControls(): @Composable () -> Unit {
                 pasted = null
                 message = "Imported. Select Canvas above, then open Standby."
             } catch (e: CancellationException) { throw e }
-            catch (e: IllegalArgumentException) { problem = "Not imported. ${e.message?.take(130)}" }
-            catch (_: Exception) { problem = "Could not read this file. Choose a UTF-8 HTML file." }
+            catch (e: Exception) {
+                Diagnostics.error(Area.CANVAS, e)
+                problem = if (e is IllegalArgumentException) "Not imported. ${e.message?.take(130)}"
+                    else "Could not read this file. Choose a UTF-8 HTML file."
+            }
             finally { busy = false }
         }
     }
@@ -116,7 +122,10 @@ internal fun rememberCanvasControls(): @Composable () -> Unit {
                 if (context.canvasFile.delete() || !context.canvasFile.exists()) {
                     custom = false
                     message = "Aurora restored. Original file unchanged."
-                } else message = "Unable to remove custom design."
+                } else {
+                    Diagnostics.error(Area.CANVAS)
+                    message = "Unable to remove custom design."
+                }
             }) { Text("Remove design and restore Aurora") }
             (problem ?: message)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }

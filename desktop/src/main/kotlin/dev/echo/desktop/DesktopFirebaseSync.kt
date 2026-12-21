@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import dev.echo.data.firebase.*
 import java.nio.file.Files
 import java.nio.file.Path
@@ -45,6 +49,7 @@ class DesktopFirebaseSync(private val library: DesktopLibrary, private val accou
 
     suspend fun synchronize() = mutex.withLock {
         val expectedAccount = accounts.state.value.email ?: error("Sign in with Google first")
+        Diagnostics.event(Step.SYNC)
         status.value = DesktopFirebaseSyncState(busy = true, message = "Syncing your library…", accountEmail = expectedAccount)
         try {
             val config = EchoFirebaseProject.configuration()
@@ -88,6 +93,7 @@ class DesktopFirebaseSync(private val library: DesktopLibrary, private val accou
             status.value = status.value.copy(busy = false, message = "Sync cancelled. Local data was kept.")
             throw cancelled
         } catch (error: Exception) {
+            Diagnostics.error(Area.SYNC, error)
             status.value = status.value.copy(busy = false, message = error.message ?: "Firebase sync failed. Local data was kept.")
         }
     }

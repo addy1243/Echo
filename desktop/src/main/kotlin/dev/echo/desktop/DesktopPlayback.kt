@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import dev.echo.core.PlayableSource
 
 import dev.echo.core.Track
@@ -1111,6 +1115,7 @@ class DesktopPlayback internal constructor(
         val previous = mutableState.value
         val next = transform(previous)
         mutableState.value = next
+        if (!previous.playing && next.playing) Diagnostics.event(Step.READY)
         if (previous.playing != next.playing) videoPlayer?.controls()?.setPause(!next.playing)
         refreshStageTransferRate()
     }
@@ -1213,8 +1218,10 @@ class DesktopPlayback internal constructor(
                 override fun buffering(mediaPlayer: MediaPlayer, newCache: Float) { event(mediaPlayer) {
                     stageMediaCache?.setForegroundBuffering(stageShouldYieldToPlayback(newCache < 100f, wantsPlaying,
                         state.value.videoMode, source != null, videoSource != null, videoNeedsAudio = true))
-                    if (newCache < 100f) { stopCounting(); update { it.copy(playing = false) } }
-                    else if (wantsPlaying && !state.value.loading && player?.status()?.isPlaying == true) {
+                    if (newCache < 100f) {
+                        if (state.value.playing && wantsPlaying) Diagnostics.event(Step.BUFFERING)
+                        stopCounting(); update { it.copy(playing = false) }
+                    } else if (wantsPlaying && !state.value.loading && player?.status()?.isPlaying == true) {
                         if (playingSince == null) playingSince = TimeSource.Monotonic.markNow()
                         recordStart()
                         update { it.copy(playing = true) }
@@ -1237,6 +1244,7 @@ class DesktopPlayback internal constructor(
                     stageMediaCache?.setForegroundBuffering(false)
                     if (!state.value.loading) {
                         hideVideo()
+                        Diagnostics.event(Step.ENDED)
                         record("COMPLETED")
                         val next = when {
                             activeGroup != null -> -1
@@ -1254,6 +1262,7 @@ class DesktopPlayback internal constructor(
                         hideVideo()
                         val message = "Audio could not play. Try another recording or check your connection."
                         if (retryJob != null) return@event
+                        Diagnostics.error(Area.PLAYBACK, http = source?.terminalResponseCode)
                         update { it.copy(playing = false, loading = false, error = message) }
                         if (schedulePlaybackRetry(ticket, source?.terminalResponseCode)) stopCounting()
                         else record("ERROR")
@@ -1297,6 +1306,7 @@ class DesktopPlayback internal constructor(
     }
 
     private fun hideVideo(error: String? = null) {
+        if (error != null) Diagnostics.error(Area.PLAYBACK, http = videoSource?.terminalResponseCode)
         videoPreparation?.cancel()
         releaseVideo()
         update { it.copy(videoMode = false, videoLoading = false, videoError = error, videoAccentArgb = null) }
@@ -1443,6 +1453,7 @@ class DesktopPlayback internal constructor(
             } catch (failure: Exception) {
                 if (current()) {
                     val status = (relay ?: videoSource)?.terminalResponseCode
+                    Diagnostics.error(Area.PLAYBACK, failure, http = status)
                     val message = if (failure is YouTubeRequestException && failure.message != null) failure.message else when (status) {
                         429 -> "YouTube is limiting video requests. Try again later."
                         403, 410 -> "YouTube rejected the video stream. Try Show Video again later."
@@ -1505,6 +1516,7 @@ class DesktopPlayback internal constructor(
     private fun start(tracks: List<Track>, index: Int, preserveBridgeQueue: Boolean = false,
         requestedPositionMs: Long = 0, playOnStart: Boolean = true, automaticRetry: Boolean = false) {
         stageMediaCache?.setForegroundBuffering(false)
+        if (automaticRetry) Diagnostics.event(Step.RETRY) else if (playOnStart) Diagnostics.event(Step.PLAY)
         if (!automaticRetry) cancelPlaybackRetry()
         videoPreparation?.cancel()
         // Capture before publishing the queue change, which can cancel the old prefetch.
@@ -1623,6 +1635,7 @@ class DesktopPlayback internal constructor(
                     else if (offline?.state?.value?.offlineOnly == true) "Offline mode is enabled. Choose downloaded music or a local file."
                     else if (error is dev.echo.data.provider.YouTubeRequestException) error.message
                     else "Could not start audio. Check that the recording is available and try again."
+                    Diagnostics.error(Area.PLAYBACK, error, http = source?.terminalResponseCode)
                     val retrying = isTransientYouTubeFailure(error) && schedulePlaybackRetry(ticket, source?.terminalResponseCode)
                     if (!retrying) record("ERROR") else stopCounting()
                     update { it.copy(playing = false, loading = false, error = message) }
@@ -1698,6 +1711,7 @@ class DesktopPlayback internal constructor(
             stageMediaCache?.setForegroundBuffering(false)
             cancelPlaybackRetry()
         }
+        if (wasActive != playing) Diagnostics.event(if (playing) Step.PLAY else Step.PAUSE)
         if (wasActive != playing) update { it.copy(transportRevision = it.transportRevision + 1) }
         if (state.value.loading) {
             wantsPlaying = playing
@@ -1753,6 +1767,7 @@ class DesktopPlayback internal constructor(
     private fun seekNow(positionMs: Long) {
         if (activeGroup != null) return
         val native = player ?: return
+        Diagnostics.event(Step.SEEK)
         val target = positionMs.coerceIn(0, state.value.durationMs.coerceAtLeast(0))
         native.controls().setTime(target)
         seekVideo(target)
@@ -1867,6 +1882,7 @@ class DesktopPlayback internal constructor(
         if (track != null && !terminalRecorded && (playedRecorded || event == "ERROR")) {
             terminalRecorded = true
             runCatching { onHistory(track, event, listenedMs) }.onFailure {
+                Diagnostics.error(Area.LIBRARY, it)
                 update { it.copy(error = "Playback continued, but listening history could not be saved.") }
             }
             listenedMs = 0
@@ -1876,6 +1892,7 @@ class DesktopPlayback internal constructor(
         if (playedRecorded) return
         playedRecorded = true
         state.value.current?.let { track -> runCatching { onHistory(track, "PLAYED", 0) }.onFailure {
+            Diagnostics.error(Area.LIBRARY, it)
             update { it.copy(error = "Playback continued, but listening history could not be saved.") }
         } }
     }

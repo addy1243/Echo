@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -43,12 +47,16 @@ fun DesktopDiscoverScreen(
         result = null
         loading = true
         job = scope.launch {
+            Diagnostics.event(Step.SEARCH)
             try {
                 val loaded = loadDesktopDiscovery(library, provider::search)
                 if (requestId == id) result = loaded
             }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { if (requestId == id) onError("Discoveries couldn't load. Try refreshing or searching another artist.") }
+            catch (failure: Exception) { if (requestId == id) {
+                Diagnostics.error(Area.SEARCH, failure)
+                onError("Discoveries couldn't load. Try refreshing or searching another artist.")
+            } }
             finally { if (requestId == id) loading = false }
         }
     }

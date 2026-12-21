@@ -1,5 +1,9 @@
 package dev.echo.app
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
@@ -182,7 +186,8 @@ class EchoViewModel @Inject constructor(
 
     fun signInGoogle() { if (!accountBusy) googleAccountChoice = googleAccounts.chooseAccountIntent() }
     fun accountChoiceLaunched() { googleAccountChoice = null }
-    fun completeGoogleSignIn(data: android.content.Intent?) = accountAction {
+    fun completeGoogleSignIn(data: android.content.Intent?) = accountAction(if (data == null) null else Area.ACCOUNT) {
+        Diagnostics.event(Step.LOGIN)
         val account = dev.echo.app.account.googleAccountFromSelection(data)
         val authorization = googleAccounts.signIn(account)
         if (authorization.resolution != null) {
@@ -206,7 +211,8 @@ class EchoViewModel @Inject constructor(
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Diagnostics.error(Area.CONNECTED, error)
             false
         }
         accountStatus = if (connected) {
@@ -232,7 +238,8 @@ class EchoViewModel @Inject constructor(
         if (BuildConfig.STAGING) return
         if (accountBusy || pendingGoogleAccount != null || driveAccount != null || googleAccountChoice != null || driveResolution != null ||
             (!manual && !googleAccounts.automatic.value)) return
-        accountAction {
+        accountAction(Area.SYNC) {
+            Diagnostics.event(Step.SYNC)
             check(!offline.settings.value.offlineOnly) { "Turn off Offline mode to sync your library" }
             val email = googleAccounts.email.value ?: error("Sign in first")
             val authorization = googleAccounts.authorizeIdentity()
@@ -296,6 +303,7 @@ class EchoViewModel @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            Diagnostics.error(Area.CONNECTED, error)
             connectedPlaybackState.value = connectedPlaybackState.value.copy(
                 message = error.message ?: "Connected playback could not start. Retrying while Echo is open.")
         }
@@ -353,6 +361,7 @@ class EchoViewModel @Inject constructor(
     private fun sendConnectedV2ServiceCommand(action: String, args: android.os.Bundle = android.os.Bundle()) {
         val future = try { sendConnectedServiceCommand(action, args) }
         catch (error: Exception) {
+            Diagnostics.error(Area.CONNECTED, error)
             message = error.message ?: "Connected playback action failed. Try again."
             return
         }
@@ -363,9 +372,12 @@ class EchoViewModel @Inject constructor(
         future.addListener({
             try {
                 val result = future.get()
-                if (result.resultCode != SessionResult.RESULT_SUCCESS)
+                if (result.resultCode != SessionResult.RESULT_SUCCESS) {
+                    Diagnostics.error(Area.CONNECTED, code = result.resultCode)
                     message = result.extras.getString("error") ?: "Connected playback action failed. Try again."
+                }
             } catch (error: Exception) {
+                if (error !is CancellationException) Diagnostics.error(Area.CONNECTED, error)
                 message = error.cause?.message ?: error.message ?: "Connected playback action failed. Try again."
             }
         }, ContextCompat.getMainExecutor(context))
@@ -455,6 +467,7 @@ class EchoViewModel @Inject constructor(
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
+                Diagnostics.error(Area.CONNECTED, error)
                 connectedPlaybackState.value = connectedPlaybackState.value.copy(message = error.message ?: "Remote control failed.")
             }
         }
@@ -505,7 +518,11 @@ class EchoViewModel @Inject constructor(
     private fun stableRevision(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).take(16).joinToString("") { "%02x".format(it) }
     fun driveResolutionLaunched() { driveResolution = null }
-    fun completeDriveAuthorization(approved: Boolean) = accountAction {
+    fun completeDriveAuthorization(approved: Boolean) = accountAction(when {
+        !approved -> null // Dismissing the account prompt is not a failure.
+        pendingGoogleAccount != null -> Area.ACCOUNT
+        else -> Area.SYNC
+    }) {
         val signIn = pendingGoogleAccount.also { pendingGoogleAccount = null }
         if (signIn != null) {
             check(approved) { "Google sign-in cancelled. Local data was kept." }
@@ -524,13 +541,16 @@ class EchoViewModel @Inject constructor(
         loadedPlaylistId?.let(::loadPlaylist)
     }
     fun cancelAccountOperation() { accountJob?.cancel(); accountStatus = "Account operation cancelled." }
-    private fun accountAction(block: suspend () -> Unit) {
+    private fun accountAction(area: Area? = Area.ACCOUNT, block: suspend () -> Unit) {
         if (accountBusy) return
         accountJob = viewModelScope.launch {
             accountBusy = true
             try { block() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { accountStatus = error.message ?: "Google account operation failed; retry in Profile." }
+            catch (error: Exception) {
+                area?.let { Diagnostics.error(it, error) }
+                accountStatus = error.message ?: "Google account operation failed; retry in Profile."
+            }
             finally { accountBusy = false }
         }
     }
@@ -543,7 +563,10 @@ class EchoViewModel @Inject constructor(
                         .filter { System.currentTimeMillis() - it.updatedAt >= 6 * 60 * 60 * 1000L }
                         .forEach { refreshLinkedPlaylistNow(it.id) }
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (error: Exception) { message = error.message ?: "Linked playlists could not be checked" }
+                catch (error: Exception) {
+                    Diagnostics.error(Area.LIBRARY, error)
+                    message = error.message ?: "Linked playlists could not be checked"
+                }
                 delay(30 * 60 * 1000L)
             }
         }
@@ -599,7 +622,10 @@ class EchoViewModel @Inject constructor(
                     viewModelScope.launch { runConnectedPlayback() }
                 }
             }
-            catch (e: Exception) { message = "Playback service could not connect. Reopen Echo to retry." }
+            catch (e: Exception) {
+                if (e !is CancellationException) Diagnostics.error(Area.PLAYBACK, e)
+                message = "Playback service could not connect. Reopen Echo to retry."
+            }
         }, ContextCompat.getMainExecutor(context))
         viewModelScope.launch { while (true) { if (BuildConfig.STAGING) stage.tick(); sync(); delay(500) } }
     }
@@ -616,24 +642,27 @@ class EchoViewModel @Inject constructor(
             revision++
         }
     }
-    fun runAction(success: String? = null, block: suspend () -> Unit) = viewModelScope.launch {
+    fun runAction(success: String? = null, area: Area = Area.UI, block: suspend () -> Unit) = viewModelScope.launch {
         busy = true
         try { block(); if (success != null) message = success }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { message = e.message ?: "The operation failed. Please retry." }
+        catch (e: Exception) {
+            Diagnostics.error(area, e)
+            message = e.message ?: "The operation failed. Please retry."
+        }
         finally { busy = false }
     }
-    fun scan() = runAction("Local library updated") { library.scanLocal() }
-    fun downloadTrack(track: Track) = runAction {
+    fun scan() = runAction("Local library updated", Area.LIBRARY) { library.scanLocal() }
+    fun downloadTrack(track: Track) = runAction(area = Area.DOWNLOAD) {
         if (tracks.value.none { it.id == track.id }) library.upsertTracks(listOf(track))
         require(track.provider in setOf("youtube", "commons")) { "This song cannot be downloaded" }
         check(!offlineSettings.value.offlineOnly) { "Turn off Offline mode to download music" }
         if (offlineSongs.value.any { it.trackId == track.id && it.status == "saved" }) offline.download(track)
         else dev.echo.app.download.SongDownloadService.enqueue(context, track.id)
     }
-    fun cancelDownload(trackId: String) = runAction { offline.cancel(trackId) }
-    fun removeDownload(trackId: String) = runAction { offline.remove(trackId) }
-    fun clearAutomaticCache() = runAction { offline.clearAutomaticCache() }
+    fun cancelDownload(trackId: String) = runAction(area = Area.DOWNLOAD) { offline.cancel(trackId) }
+    fun removeDownload(trackId: String) = runAction(area = Area.DOWNLOAD) { offline.remove(trackId) }
+    fun clearAutomaticCache() = runAction(area = Area.DOWNLOAD) { offline.clearAutomaticCache() }
     fun setOfflineOnly(enabled: Boolean) {
         offline.setOfflineOnly(enabled)
         if (enabled) { searchJob?.cancel(); matchingJob?.cancel() }
@@ -707,11 +736,12 @@ class EchoViewModel @Inject constructor(
             if (loadedPlaylistId == id) loadPlaylist(id)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
+            Diagnostics.error(Area.LIBRARY, error)
             linkedPlaylistErrors = linkedPlaylistErrors + (id to (error.message ?: "Refresh failed; the saved copy was kept"))
         }
     }
 
-    fun unlinkPlaylist(id: String) = runAction {
+    fun unlinkPlaylist(id: String) = runAction(area = Area.LIBRARY) {
         library.unlinkYouTubePlaylist(id)
         reloadLinkedPlaylists()
         linkedPlaylistErrors = linkedPlaylistErrors - id
@@ -742,12 +772,15 @@ class EchoViewModel @Inject constructor(
                 discoveryResults = preferredCandidates(suggestions, preferences, known)
                 if (suggestions.isEmpty()) message = "No new discoveries found for these artists. Try refreshing or searching another artist."
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { message = error.message ?: "Discoveries couldn't load. Try refreshing." }
+            catch (error: Exception) {
+                Diagnostics.error(Area.SEARCH, error)
+                message = error.message ?: "Discoveries couldn't load. Try refreshing."
+            }
             finally { discoveryLoading = false }
         }
     }
 
-    fun smartShuffle(items: List<Track>) = runAction {
+    fun smartShuffle(items: List<Track>) = runAction(area = Area.PLAYBACK) {
         val retainedId = current?.mediaId.takeIf { controller?.playbackState == Player.STATE_READY || controller?.playbackState == Player.STATE_BUFFERING }
         val anchor = smartShuffleAnchor(items, retainedId)
         val previousEntry = queueItems.firstOrNull()?.uid
@@ -790,7 +823,10 @@ class EchoViewModel @Inject constructor(
                 if (loadedPlaylistId == id) playlistItems = library.playlistTracks(id)
                 message = "Matched ${matches.size} of ${missing.size} songs. ${missing.size - matches.size} need a recording choice."
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { message = error.message ?: "Matching failed; the playlist was kept unchanged." }
+            catch (error: Exception) {
+                Diagnostics.error(Area.IMPORT, error)
+                message = error.message ?: "Matching failed; the playlist was kept unchanged."
+            }
             finally { matchingProgress = null }
         }
     }
@@ -810,7 +846,7 @@ class EchoViewModel @Inject constructor(
     internal fun removeQueue(entry: QueueEntry) {
         if (currentQueueEntry(entry) && entry.index != controller?.currentMediaItemIndex) controller?.removeMediaItem(entry.index)
     }
-    internal fun moveQueue(from: QueueEntry, to: QueueEntry, captured: List<QueueEntry>) = runAction {
+    internal fun moveQueue(from: QueueEntry, to: QueueEntry, captured: List<QueueEntry>) = runAction(area = Area.PLAYBACK) {
         val player = controller ?: error("Playback service is connecting")
         require(captured == queueItems && captured.all(::currentQueueEntry) && from != captured.firstOrNull() && to != captured.firstOrNull()) { "Queue changed. Try dragging again." }
         require(player.mediaItemCount <= 10_000) { "Queue is too large" }
@@ -835,21 +871,27 @@ class EchoViewModel @Inject constructor(
         queueItems.drop(1).map { it.index }.sortedDescending().forEach(player::removeMediaItem)
     }
 
-    fun saveDiscovery() = runAction("Discovery mix saved to Library") {
+    fun saveDiscovery() = runAction("Discovery mix saved to Library", Area.LIBRARY) {
         require(discoveryResults.isNotEmpty()) { "Refresh discovery first" }
         library.importPlaylist(java.util.UUID.randomUUID().toString(), "Echo discovery · ${java.time.LocalDate.now()}", discoveryResults)
     }
-    fun checkUpdates() { if (!BuildConfig.STAGING) runAction { updater.check(manual = true)?.let { message = it } } }
-    fun downloadUpdate(release: UpdateRelease) { try { dev.echo.app.update.UpdateDownloadService.start(context, release) } catch (error: Exception) { message = error.message ?: "Could not start update download" } }
+    fun checkUpdates() { if (!BuildConfig.STAGING) runAction(area = Area.UPDATE) { updater.check(manual = true)?.let { message = it } } }
+    fun downloadUpdate(release: UpdateRelease) {
+        try { dev.echo.app.update.UpdateDownloadService.start(context, release) }
+        catch (error: Exception) {
+            Diagnostics.error(Area.UPDATE, error)
+            message = error.message ?: "Could not start update download"
+        }
+    }
     fun cancelUpdate() { dev.echo.app.update.UpdateDownloadService.cancel(context) }
-    fun playFromSearch(query: String) = runAction {
+    fun playFromSearch(query: String) = runAction(area = Area.SEARCH) {
         val songs = library.tracks.first().filter { it.sourceUri != null && (query.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(query, true)) }
         require(songs.isNotEmpty()) { "No playable music matches this search" }
         play(songs)
     }
     fun play(items: List<Track>, index: Int = if (BuildConfig.STAGING && selectedConnectedPlaybackTargetId.value != null) 0
         else firstPlayableIndex(items, offlineSettings.value.offlineOnly,
-            offlineSongs.value.filter { it.status == "saved" }.map { it.trackId }.toSet()), shuffle: Boolean = false) = runAction { startPlayback(items, index, shuffle) }
+            offlineSongs.value.filter { it.status == "saved" }.map { it.trackId }.toSet()), shuffle: Boolean = false) = runAction(area = Area.PLAYBACK) { startPlayback(items, index, shuffle) }
     private suspend fun startPlayback(items: List<Track>, index: Int, shuffle: Boolean, startPosition: Long = 0) {
         require(items.isNotEmpty()) { "There are no tracks to play" }
         if (routePlaybackQueue(items, index, shuffle)) {
@@ -943,7 +985,7 @@ class EchoViewModel @Inject constructor(
         }
         return true
     }
-    fun playSelected(track: Track) = runAction { startPlayback(listOf(track), 0, false) }
+    fun playSelected(track: Track) = runAction(area = Area.PLAYBACK) { startPlayback(listOf(track), 0, false) }
 
     suspend fun readRemoteQueue(target: ConnectedDevice): EngineCapture {
         check(canControlConnectedDevice(target)) { "Reconnect to ${target.label} before reading its queue" }
@@ -974,7 +1016,7 @@ class EchoViewModel @Inject constructor(
         return parseRemoteQueueCapture(json)
     }
 
-    fun appendPlaylist(items: List<Track>, mode: QueueAddMode) = runAction {
+    fun appendPlaylist(items: List<Track>, mode: QueueAddMode) = runAction(area = Area.PLAYBACK) {
         if (selectedConnectedPlaybackTargetId.value != null || connectedPlaybackV2State.value.group != null) {
             error("Queue append and Play next are not supported for a focused connected player yet. Use Play to replace its queue.")
         }
@@ -1018,7 +1060,7 @@ class EchoViewModel @Inject constructor(
         }
         check(result.resultCode == SessionResult.RESULT_SUCCESS) { result.extras.getString("error") ?: "Queue action failed. Try again." }
     }
-    fun enqueue(track: Track, next: Boolean = false) = runAction("Added to queue") {
+    fun enqueue(track: Track, next: Boolean = false) = runAction("Added to queue", Area.PLAYBACK) {
         if (selectedConnectedPlaybackTargetId.value != null || connectedPlaybackV2State.value.group != null) {
             error("Queue append and Play next are not supported for a focused connected player yet. Use Play to replace its queue.")
         }
@@ -1090,17 +1132,20 @@ class EchoViewModel @Inject constructor(
         if (connectedPlaybackV2State.value.group != null) controlTogether(GroupActionV2.PLAY)
         else controller?.play()
     }
-    fun favorite(track: Track) = runAction { if (tracks.value.none { it.id == track.id }) library.upsertTracks(listOf(track)); library.setFavorite(track.id, track.id !in favorites.value) }
+    fun favorite(track: Track) = runAction(area = Area.LIBRARY) { if (tracks.value.none { it.id == track.id }) library.upsertTracks(listOf(track)); library.setFavorite(track.id, track.id !in favorites.value) }
     fun loadPlaylist(id: String) {
         playlistLoad?.cancel()
         if (loadedPlaylistId != id) { loadedPlaylistId = id; playlistItems = emptyList() }
         playlistLoad = viewModelScope.launch {
             try { val songs = library.playlistTracks(id); currentCoroutineContext().ensureActive(); if (loadedPlaylistId == id) playlistItems = songs }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { message = error.message ?: "Playlist couldn't load" }
+            catch (error: Exception) {
+                Diagnostics.error(Area.LIBRARY, error)
+                message = error.message ?: "Playlist couldn't load"
+            }
         }
     }
-    fun mutatePlaylist(id: String, action: suspend () -> Unit) = runAction { action(); val songs = library.playlistTracks(id); if (loadedPlaylistId == id) playlistItems = songs }
+    fun mutatePlaylist(id: String, action: suspend () -> Unit) = runAction(area = Area.LIBRARY) { action(); val songs = library.playlistTracks(id); if (loadedPlaylistId == id) playlistItems = songs }
     fun searchOnline(query: String) = search(query, commons::search, { onlineResults = it })
     fun searchYouTube(query: String) = search(query, youtube::search, { youtubeResults = it })
     fun searchYouTubePlaylists(query: String) = search(query, youtube::searchPlaylists, { youtubePlaylistResults = it }, "No playlists found")
@@ -1117,18 +1162,24 @@ class EchoViewModel @Inject constructor(
         searchJob = viewModelScope.launch {
             try {
                 require(submittedQuery.isNotBlank()) { "Enter a search term" }
+                Diagnostics.event(Step.SEARCH)
                 settings.rememberSearch(submittedQuery)
                 publishSearchResult({ fetch(submittedQuery) }) {
                     publish(it)
                     if (it.isEmpty()) message = emptyMessage
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { if (request == searchRequest) message = error.message ?: "Search failed. Please retry." }
+            catch (error: Exception) {
+                if (request == searchRequest) {
+                    Diagnostics.error(Area.SEARCH, error)
+                    message = error.message ?: "Search failed. Please retry."
+                }
+            }
             finally { if (request == searchRequest) isSearching = false }
         }
     }
-    fun spotifyCallback(uri: Uri) = runAction("Spotify connected") { spotify.handleCallback(uri); spotifyPlaylists = spotify.playlists() }
-    fun fetchSpotify() = runAction { spotifyPlaylists = spotify.playlists() }
+    fun spotifyCallback(uri: Uri) = runAction("Spotify connected", Area.ACCOUNT) { spotify.handleCallback(uri); spotifyPlaylists = spotify.playlists() }
+    fun fetchSpotify() = runAction(area = Area.ACCOUNT) { spotifyPlaylists = spotify.playlists() }
     override fun onCleared() { controller?.removeListener(listener); MediaController.releaseFuture(connection) }
 }
 

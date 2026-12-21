@@ -1,0 +1,9 @@
+{
+  "functions": [{
+    "source": "functions",
+    "codebase": "echo-diagnostics",
+    "runtime": "nodejs22",
+    "predeploy": ["node generate.mjs --predeploy"],
+    "ignore": ["node_modules", ".env*", ".secret*", "*.log", ".git"]
+  }]
+}

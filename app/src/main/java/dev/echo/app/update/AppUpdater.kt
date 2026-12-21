@@ -1,5 +1,9 @@
 package dev.echo.app.update
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -84,6 +88,7 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
             if (manual) mutableStatus.value = UpdateStatus.Failed("GitHub's request limit was reached. Please try again later.")
             return@withContext null
         }
+        Diagnostics.event(Step.UPDATE)
         mutableStatus.value = UpdateStatus.Checking
         preferences.edit().putLong("last_check", System.currentTimeMillis()).apply()
         try {
@@ -101,6 +106,7 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
             if (manual && release == null) "No newer public APK is available on GitHub Releases." else null
         } catch (cancelled: CancellationException) { mutableStatus.value = UpdateStatus.Idle; throw cancelled }
         catch (error: Exception) {
+            reportFailure(error)
             mutableStatus.value = if (manual) UpdateStatus.Failed(error.message ?: "Could not check for updates") else UpdateStatus.Idle
             null
         }
@@ -111,6 +117,7 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
             mutableStatus.value = UpdateStatus.Failed("Updates are unavailable in this test build.")
             return@withContext
         }
+        Diagnostics.event(Step.UPDATE)
         val partial = File(directory, "incoming.apk")
         try {
             require(System.currentTimeMillis() >= preferences.getLong("retry_after", 0)) { "GitHub's request limit was reached. Please try again later." }
@@ -148,6 +155,7 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
         } catch (cancelled: CancellationException) { mutableStatus.value = UpdateStatus.Available(release); throw cancelled }
         catch (error: Exception) {
             if (!currentCoroutineContext().isActive) { mutableStatus.value = UpdateStatus.Available(release); throw CancellationException("Update cancelled", error) }
+            reportFailure(error)
             mutableStatus.value = UpdateStatus.Failed(error.message ?: "Update download failed", release)
         }
         finally { partial.delete() }
@@ -170,14 +178,20 @@ class AppUpdater @Inject constructor(@ApplicationContext private val context: Co
     fun dismiss() { if (mutableStatus.value !is UpdateStatus.Downloading) mutableStatus.value = UpdateStatus.Idle }
     fun consumeInstallerLaunch() { (mutableStatus.value as? UpdateStatus.Ready)?.let { mutableStatus.value = it.copy(launchInstaller = false) } }
 
+    private class UpdateRejected(val status: Int, message: String) : IOException(message)
+
+    private fun reportFailure(error: Exception) {
+        Diagnostics.error(Area.UPDATE, error, http = (error as? UpdateRejected)?.status)
+    }
+
     private fun requireResponse(response: Response) {
         if (response.code == 429 || response.code == 403 && response.header("X-RateLimit-Remaining") == "0") {
             val until = response.header("X-RateLimit-Reset")?.toLongOrNull()?.times(1000)
                 ?: (System.currentTimeMillis() + (response.header("Retry-After")?.toLongOrNull() ?: 3600) * 1000)
             preferences.edit().putLong("retry_after", until).apply()
-            throw IOException("GitHub's request limit was reached. Please try again later.")
+            throw UpdateRejected(response.code, "GitHub's request limit was reached. Please try again later.")
         }
-        if (!response.isSuccessful) throw IOException("GitHub update request failed (${response.code})")
+        if (!response.isSuccessful) throw UpdateRejected(response.code, "GitHub update request failed (${response.code})")
     }
 
     @Suppress("DEPRECATION")

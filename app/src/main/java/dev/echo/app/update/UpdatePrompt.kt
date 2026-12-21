@@ -1,5 +1,7 @@
 package dev.echo.app.update
 
+import dev.echo.core.Area
+
 import android.provider.Settings
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,7 +19,7 @@ fun UpdatePrompt(vm: EchoViewModel) {
     val status by vm.updater.status.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val install = {
-        vm.runAction {
+        vm.runAction(area = Area.UPDATE) {
             val intent = vm.updater.installationIntent()
             if (intent.action == Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES) vm.message = "Allow updates from Echo, then return and tap Install update."
             context.startActivity(intent)

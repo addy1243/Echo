@@ -138,6 +138,26 @@ val stageInstaller = providers.gradleProperty("echoStageInstaller").orNull?.let 
     it == "true"
 } ?: false
 
+val diagnosticsEndpoint = if (stageInstaller) "" else providers.gradleProperty("echoDiagnosticsEndpoint").orNull.orEmpty()
+val diagnosticsResources = layout.buildDirectory.dir("generated/desktop-diagnostics")
+val generateDesktopDiagnostics = tasks.register("generateDesktopDiagnostics") {
+    inputs.property("endpoint", diagnosticsEndpoint)
+    outputs.dir(diagnosticsResources)
+    doLast {
+        if (diagnosticsEndpoint.isNotEmpty()) {
+            val uri = runCatching { URI(diagnosticsEndpoint) }.getOrNull()
+            require(uri != null && uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.port in setOf(-1, 443) &&
+                uri.rawPath == "/v1/errors" && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
+                "echoDiagnosticsEndpoint must be a public HTTPS /v1/errors endpoint without credentials, query or fragment"
+            }
+        }
+        val output = diagnosticsResources.get().file("echo-diagnostics-endpoint.txt").asFile
+        output.parentFile.mkdirs()
+        output.writeText(diagnosticsEndpoint)
+    }
+}
+sourceSets.main { resources.srcDir(generateDesktopDiagnostics) }
+
 compose.desktop {
     application {
         mainClass = if (stageInstaller) "dev.echo.desktop.StageInstaller" else "dev.echo.desktop.MainKt"
@@ -147,7 +167,7 @@ compose.desktop {
             appResourcesRootDir.set(vlcResources)
             targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
             packageName = if (stageInstaller) "EchoMusicStageLive" else "EchoMusic"
-            packageVersion = "0.2.12"
+            packageVersion = "0.2.13"
             windows {
                 iconFile.set(project.file("resources/echo.ico"))
                 installationPath = if (stageInstaller) "EchoMusicStageLiveDesktop" else "EchoMusicDesktop"
@@ -240,8 +260,8 @@ tasks.register<JavaExec>("msiCheck") {
     dependsOn(tasks.testClasses)
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("dev.echo.desktop.DesktopMsiCheckKt")
-    args(providers.gradleProperty("echoMsiPath").getOrElse(layout.buildDirectory.file("compose/binaries/main/msi/EchoMusic-0.2.12.msi").get().asFile.absolutePath),
-        providers.gradleProperty("echoMsiVersion").getOrElse("0.2.12"))
+    args(providers.gradleProperty("echoMsiPath").getOrElse(layout.buildDirectory.file("compose/binaries/main/msi/EchoMusic-0.2.13.msi").get().asFile.absolutePath),
+        providers.gradleProperty("echoMsiVersion").getOrElse("0.2.13"))
 }
 
 tasks.register<JavaExec>("publishedWindowsUpdateCheck") {

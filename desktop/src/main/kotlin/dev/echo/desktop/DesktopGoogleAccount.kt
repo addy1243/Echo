@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import com.sun.jna.platform.win32.Crypt32Util
 import com.sun.net.httpserver.HttpServer
 import java.awt.Desktop
@@ -89,7 +93,8 @@ class DesktopGoogleAccount(
                     "Saved Google account loaded. Live authorization has not been checked yet."
                     else if (clientValue() != null) "Desktop OAuth configuration loaded. You can now sign in."
                     else DESKTOP_GOOGLE_SETUP_MESSAGE)
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                Diagnostics.error(Area.ACCOUNT, failure)
                 savedConfigurationReadable = false
                 mutableState.value = currentState("Saved Google credentials could not be read. The original encrypted file was preserved; sign in again or sign out to reset Echo's association.")
             }
@@ -97,6 +102,7 @@ class DesktopGoogleAccount(
     }
 
     suspend fun signIn() = operation {
+        Diagnostics.event(Step.LOGIN)
         val tokens = authorize(setOf(DESKTOP_GOOGLE_EMAIL_SCOPE), null)
         val profile = profile(tokens.getString("access_token"))
         val next = copySaved().apply {
@@ -194,6 +200,7 @@ class DesktopGoogleAccount(
             mutableState.value = currentState("Google authorization cancelled or timed out.")
             throw cancelled
         } catch (error: Exception) {
+            Diagnostics.error(Area.ACCOUNT, error)
             mutableState.value = currentState(if (error is GoogleAccountException || error is IllegalArgumentException || error is IllegalStateException)
                 error.message ?: "Google authorization could not complete. Try again."
             else "Google authorization could not complete. Check your connection and Desktop OAuth configuration.")

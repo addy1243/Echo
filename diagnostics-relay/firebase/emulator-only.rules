@@ -1,0 +1,7 @@
+// Isolated demo emulator only. Never deploy to Echo's account project.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{path=**} { allow read, write: if false; }
+  }
+}

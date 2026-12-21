@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -36,6 +40,7 @@ fun DesktopImportDialog(store: DesktopLibrary, spotifyArchiveDirectory: java.nio
     val partialPreview by partialFlow.collectAsState()
     fun cancel() { job?.cancel(); onDismiss() }
     fun preview(action: suspend () -> Pair<DesktopPlaylistImport, String>) {
+        Diagnostics.event(Step.IMPORT)
         pending = null; partialFlow.value = null; description = ""; error = null; busy = true; eligibleLink = null; autoUpdate = false
         job = scope.launch {
             try {
@@ -58,12 +63,13 @@ fun DesktopImportDialog(store: DesktopLibrary, spotifyArchiveDirectory: java.nio
                             if (left > 0) " $left additional songs were left for manual matching." else ""
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {
+                        Diagnostics.error(Area.IMPORT, failure)
                         error = "Automatic matching stopped; original songs are still ready to import. ${failure.message.orEmpty()}"
                     } finally { matching = false }
                 }
             }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = failure.message ?: "Could not read this playlist. Try a file export." }
+            catch (failure: Exception) { Diagnostics.error(Area.IMPORT, failure); error = failure.message ?: "Could not read this playlist. Try a file export." }
             finally { matching = false; busy = false; partialFlow.value = null }
         }
     }
@@ -135,6 +141,7 @@ fun DesktopImportDialog(store: DesktopLibrary, spotifyArchiveDirectory: java.nio
             val captured = pending ?: return@Button
             val capturedAutoUpdate = autoUpdate && eligibleLink != null
             val capturedEligibleLink = eligibleLink
+            Diagnostics.event(Step.IMPORT)
             busy = true
             job = scope.launch {
                 try {
@@ -147,7 +154,7 @@ fun DesktopImportDialog(store: DesktopLibrary, spotifyArchiveDirectory: java.nio
                     }
                     onChanged(); onDismiss()
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { val message = failure.message ?: "Import failed; your library was kept."; error = if (captured.archive != null) "ZIP saved locally, but playlist import failed: $message" else message; onError(error!!) }
+                catch (failure: Exception) { Diagnostics.error(Area.IMPORT, failure); val message = failure.message ?: "Import failed; your library was kept."; error = if (captured.archive != null) "ZIP saved locally, but playlist import failed: $message" else message; onError(error!!) }
                 finally { busy = false }
             }
         }) { Text(if (pending?.archive != null) "Save ZIP and import" else "Import playlist${if ((pending?.playlists?.size ?: 0) == 1) "" else "s"}") }

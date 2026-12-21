@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,12 @@ plugins {
     alias(libs.plugins.kotlin.kapt)
     alias(libs.plugins.hilt)
 }
+val diagnosticsEndpoint = providers.gradleProperty("echoDiagnosticsEndpoint").orElse("").get()
+require(diagnosticsEndpoint.isEmpty() || runCatching {
+    val uri = URI(diagnosticsEndpoint)
+    uri.scheme == "https" && uri.host != null && uri.rawUserInfo == null && uri.port in setOf(-1, 443) &&
+        uri.rawQuery == null && uri.rawFragment == null && uri.rawPath == "/v1/errors"
+}.getOrDefault(false)) { "echoDiagnosticsEndpoint must be an HTTPS URL ending in /v1/errors without credentials, query or fragment" }
 val spotifyClientId = providers.gradleProperty("spotifyClientId").orElse("").get()
 require(spotifyClientId.isEmpty() || spotifyClientId.matches(Regex("[a-zA-Z0-9]{32}"))) { "spotifyClientId must be the public 32-character Spotify app ID" }
 android {
@@ -15,10 +23,11 @@ android {
         applicationId = "dev.echo.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("echoVersionCode").orElse("21").get().toInt()
-        versionName = providers.gradleProperty("echoVersionName").orElse("0.2.11").get()
+        versionCode = providers.gradleProperty("echoVersionCode").orElse("22").get().toInt()
+        versionName = providers.gradleProperty("echoVersionName").orElse("0.2.13").get()
         testInstrumentationRunner = "dev.echo.app.EchoTestRunner"
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
+        buildConfigField("String", "DIAGNOSTICS_ENDPOINT", "\"\"")
         buildConfigField("boolean", "STAGING", "false")
         buildConfigField("boolean", "LIVE_STAGE", "false")
         buildConfigField("String", "SPOTIFY_REDIRECT_SCHEME", "\"echomusic\"")
@@ -86,6 +95,13 @@ android {
             buildConfigField("boolean", "LIVE_STAGE", "true")
             buildConfigField("String", "SPOTIFY_REDIRECT_SCHEME", "\"echomusic-live-stage\"")
             manifestPlaceholders["spotifyRedirectScheme"] = "echomusic-live-stage"
+        }
+        // Configure after liveStage copies release so it inherits neither endpoint nor rules.
+        if (diagnosticsEndpoint.isNotEmpty()) {
+            getByName("release").apply {
+                buildConfigField("String", "DIAGNOSTICS_ENDPOINT", "\"$diagnosticsEndpoint\"")
+                proguardFile("diagnostics-rules.pro")
+            }
         }
     }
     providers.gradleProperty("echoTestBuildType").orNull?.takeIf { it == "stage" || it == "liveStage" }?.let {

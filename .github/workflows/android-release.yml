@@ -40,6 +40,7 @@ jobs:
           chmod 600 "$OUT"
       - name: Build and lint signed release APK
         env:
+          ORG_GRADLE_PROJECT_echoDiagnosticsEndpoint: ${{ vars.ECHO_DIAGNOSTICS_ENDPOINT }}
           ECHO_RELEASE_KEYSTORE: ${{ runner.temp }}/echo-release.jks
           ECHO_RELEASE_KEY_ALIAS: ${{ secrets.ECHO_RELEASE_KEY_ALIAS }}
           ECHO_RELEASE_STORE_PASSWORD: ${{ secrets.ECHO_RELEASE_STORE_PASSWORD }}

@@ -1,5 +1,8 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -32,7 +35,7 @@ fun DesktopUpdatesDialog(updater: DesktopUpdater, scope: CoroutineScope, onDismi
         job = scope.launch {
             try { block() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = failure.message ?: "The update could not finish. Your library is preserved." }
+            catch (failure: Exception) { Diagnostics.error(Area.UPDATE, failure); error = failure.message ?: "The update could not finish. Your library is preserved." }
         }
     }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Echo for Windows updates") }, text = {

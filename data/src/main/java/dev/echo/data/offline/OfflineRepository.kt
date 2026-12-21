@@ -1,5 +1,9 @@
 package dev.echo.data.offline
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -46,6 +50,8 @@ data class OfflineSettings(val offlineOnly: Boolean = false, val autoCache: Bool
 @Singleton
 class OfflineRepository @Inject constructor(@ApplicationContext private val context: Context,
     private val youtube: YouTubeProvider, private val commons: CommonsProvider) {
+    private class DownloadRejected(val status: Int) : IllegalStateException("Audio download rejected")
+
     private val directory = File(context.filesDir, "offline-audio").apply { mkdirs() }
     private val preferences = context.getSharedPreferences("offline-audio", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -63,18 +69,44 @@ class OfflineRepository @Inject constructor(@ApplicationContext private val cont
         .followRedirects(false).followSslRedirects(false).connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(10, TimeUnit.MINUTES).build()
 
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private var networkStep: Step? = null
+
+    @Synchronized fun refreshNetworkDiagnostics() {
+        networkStep = null
+        if (Diagnostics.enabled) runCatching {
+            networkChanged(connectivity.getNetworkCapabilities(connectivity.activeNetwork))
+        }
+    }
+
+    @Synchronized private fun networkChanged(capabilities: NetworkCapabilities?) {
+        if (!Diagnostics.enabled) return
+        val step = when {
+            capabilities == null || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> Step.OFFLINE
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Step.WIFI
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Step.CELLULAR
+            else -> Step.ONLINE
+        }
+        if (step == networkStep) return
+        networkStep = step
+        Diagnostics.event(step)
+    }
+
     init {
         // A killed process cannot retain a transfer; partial files are never offered for playback.
         directory.listFiles()?.filter { it.name.endsWith(".part") ||
             it.name.endsWith(".audio") && songs.value.none { song -> song.status == "saved" && offlineFileName(song.trackId) == it.name } }
             ?.forEach(File::delete)
-        context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+        refreshNetworkDiagnostics()
+        connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = youtube.onDefaultNetworkChanged()
             override fun onLost(network: Network) {
+                networkChanged(null)
                 youtube.onDefaultNetworkChanged()
                 stopAutomaticTransfers()
             }
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                networkChanged(capabilities)
                 if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
                     !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) stopAutomaticTransfers()
             }
@@ -101,6 +133,7 @@ class OfflineRepository @Inject constructor(@ApplicationContext private val cont
         val saved = songs.value.find { it.trackId == track.id && it.status == "saved" } ?: return@withContext null
         val file = File(directory, offlineFileName(track.id))
         if (!runCatching { validOfflineFile(file, saved.bytes, saved.sha256) }.getOrDefault(false)) {
+            Diagnostics.error(Area.DOWNLOAD)
             update(saved.copy(status = "failed", message = "Saved audio is missing or damaged. Retry download."))
             return@withContext null
         }
@@ -128,12 +161,16 @@ class OfflineRepository @Inject constructor(@ApplicationContext private val cont
                 try {
                     gate.withPermit {
                         check(!settings.value.offlineOnly) { "Offline mode is enabled" }
+                        Diagnostics.event(Step.DOWNLOAD)
                         transfer(track, pinned)
                     }
                 } catch (cancelled: CancellationException) {
                     update(OfflineSong(track.id, track.title, pinned, "failed", message = "Download cancelled. Tap Retry to restart."))
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    if (calls[track.id]?.isCanceled() != true) {
+                        Diagnostics.error(Area.DOWNLOAD, error, http = (error as? DownloadRejected)?.status)
+                    }
                     update(OfflineSong(track.id, track.title, pinned, "failed",
                         message = "Download failed. Check connection, source availability and storage, then Retry."))
                 } finally {
@@ -155,8 +192,7 @@ class OfflineRepository @Inject constructor(@ApplicationContext private val cont
     fun considerAutomaticCache(track: Track, qualifiedPlays: Int) {
         if (!settings.value.autoCache || settings.value.offlineOnly || qualifiedPlays < 3 ||
             track.provider !in setOf("youtube", "commons") || songs.value.any { it.trackId == track.id }) return
-        val connection = context.getSystemService(ConnectivityManager::class.java)
-        val capabilities = connection.getNetworkCapabilities(connection.activeNetwork)
+        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
         val unmetered = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         if (shouldAutoCache(settings.value.autoCache, settings.value.offlineOnly, unmetered, qualifiedPlays) &&
@@ -196,8 +232,7 @@ class OfflineRepository @Inject constructor(@ApplicationContext private val cont
 
     private suspend fun transfer(track: Track, pinned: Boolean) {
         if (!pinned) {
-            val connection = context.getSystemService(ConnectivityManager::class.java)
-            check(!connection.isActiveNetworkMetered) { "Automatic caching waits for unmetered internet" }
+            check(!connectivity.isActiveNetworkMetered) { "Automatic caching waits for unmetered internet" }
         }
         val source = (if (track.provider == "youtube") youtube.resolve(track) else commons.resolve(track))
             ?: throw IOException("No authorized audio source")
@@ -212,7 +247,7 @@ class OfflineRepository @Inject constructor(@ApplicationContext private val cont
         update(OfflineSong(track.id, track.title, pinned, "downloading"))
         val partial = File(directory, offlineFileName(track.id) + ".part")
         call.execute().use { response ->
-            check(response.code == 200) { "Audio download rejected" }
+            if (response.code != 200) throw DownloadRejected(response.code)
             val body = response.body ?: throw IOException("Empty audio")
             val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
             check(mime.startsWith("audio/") || mime in setOf("application/ogg", "video/webm", "video/mp4", "application/octet-stream")) { "Unsupported audio response" }

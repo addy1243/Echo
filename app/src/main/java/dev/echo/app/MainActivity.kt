@@ -1,5 +1,8 @@
 package dev.echo.app
 
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,10 +21,12 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        Diagnostics.event(Step.FOREGROUND)
         updateStandbyForeground()
     }
     override fun onPause() {
         standbyClock.setForeground(false, android.os.SystemClock.elapsedRealtime())
+        Diagnostics.event(Step.BACKGROUND)
         super.onPause()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {

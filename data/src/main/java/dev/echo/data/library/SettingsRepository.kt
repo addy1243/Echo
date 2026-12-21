@@ -53,7 +53,8 @@ class SettingsRepository @Inject constructor(@ApplicationContext context: Contex
     val searchHistory: Flow<List<String>> = store.data.map {
         try {
             decodeHistory(it[historyKey]).also { historyErrorState.value = null }
-        } catch (_: JSONException) {
+        } catch (error: JSONException) {
+            dev.echo.core.Diagnostics.error(dev.echo.core.Area.SEARCH, error)
             historyErrorState.value = "Search history could not be read. Existing history has been preserved."
             emptyList()
         }
@@ -120,7 +121,8 @@ internal fun readCredential(read: () -> String?, report: (String?) -> Unit): Str
     read().orEmpty().also { report(null) }
 } catch (cancelled: CancellationException) {
     throw cancelled
-} catch (_: Exception) {
+} catch (error: Exception) {
+    dev.echo.core.Diagnostics.error(dev.echo.core.Area.ACCOUNT, error)
     report("YouTube API key could not be read. Unlock the device or re-enter the key in Settings.")
     ""
 }

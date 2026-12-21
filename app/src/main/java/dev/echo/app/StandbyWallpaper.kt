@@ -1,5 +1,8 @@
 package dev.echo.app
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -81,7 +84,8 @@ internal fun rememberWallpaperActions(onRemoved: () -> Unit): WallpaperActions {
                 message = "Photo saved. Select Photo under Portrait or Landscape to use it."
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Diagnostics.error(Area.IMPORT, error)
                 message = "Could not import that photo. Choose a JPG, PNG or WebP up to 24 MB and 64 megapixels."
             } finally { busy = false }
         }
@@ -91,6 +95,9 @@ internal fun rememberWallpaperActions(onRemoved: () -> Unit): WallpaperActions {
             available = false
             removed()
             message = "Photo removed from Echo. Your original is unchanged."
-        } else message = "Could not remove the photo."
+        } else {
+            Diagnostics.error(Area.UI)
+            message = "Could not remove the photo."
+        }
     })
 }

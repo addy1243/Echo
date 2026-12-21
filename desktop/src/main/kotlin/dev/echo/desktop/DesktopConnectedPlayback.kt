@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import dev.echo.core.Track
 import dev.echo.core.connected.EngineCapture
 import dev.echo.core.connected.EngineFence
@@ -83,6 +87,7 @@ internal class DesktopConnectedPlayback(
 
     override suspend fun run() {
         val expectedAccount = google.state.value.email ?: error("Sign in first")
+        Diagnostics.event(Step.CONNECT)
         val connected = ConnectedPlaybackClient(
             databaseUrl = EchoFirebaseProject.realtimeDatabaseUrl,
             deviceId = deviceId,
@@ -128,7 +133,8 @@ internal class DesktopConnectedPlayback(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            Diagnostics.error(Area.CONNECTED, failure)
             mutableState.value = ConnectedPlaybackState(message = "Connected playback could not connect. Check the Google account and Firebase setup.")
         } finally {
             withContext(kotlinx.coroutines.NonCancellable) {

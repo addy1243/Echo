@@ -1,0 +1,31 @@
+name = "echo-diagnostics"
+main = "worker.mjs"
+compatibility_date = "2025-10-01"
+# Required for the authenticated GitHub request to reject redirects before following them.
+compatibility_flags = ["fetch_redirect_error"]
+workers_dev = true
+preview_urls = false
+
+[build]
+command = "node generate.mjs"
+
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
+[[durable_objects.bindings]]
+name = "REPORTS"
+class_name = "Reports"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Reports"]
+
+[triggers]
+crons = ["*/15 * * * *"]

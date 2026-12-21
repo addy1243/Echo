@@ -8,6 +8,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class DesktopStageIsolationTest {
+    @Test fun diagnosticsRequirePackagedProductionWindows() {
+        val launcher = "C:\\Apps\\EchoMusic\\EchoMusic.exe"
+        assertTrue(desktopDiagnosticsAllowed(false, false, "Windows 11", launcher))
+        assertFalse(desktopDiagnosticsAllowed(true, false, "Windows 11", launcher))
+        assertFalse(desktopDiagnosticsAllowed(false, true, "Windows 11", launcher))
+        assertFalse(desktopDiagnosticsAllowed(false, false, "Linux", launcher))
+        assertFalse(desktopDiagnosticsAllowed(false, false, "Windows 11", null))
+        assertFalse(desktopDiagnosticsAllowed(false, false, "Windows 11", "C:/Apps/EchoMusicStageLive.exe"))
+    }
+
     @Test fun stageUsesSeparateStorageForLibraryOfflineFilesAndCredentials() {
         val appData = "C:/Users/test/AppData/Local"
         val production = desktopDataDirectory(false, appData, "C:/Users/test")

@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import dev.echo.core.Track
 import dev.echo.core.PlayableSource
 import dev.echo.data.offline.*
@@ -95,7 +99,7 @@ class DesktopOfflineRepository internal constructor(
             require(entries.map { it.track.id }.distinct().size == entries.size)
             DesktopOfflineState(entries, json.optBoolean("offline"))
         }
-    } catch (_: Exception) { DesktopOfflineState(error = "Offline manifest could not be read. Existing audio was preserved.") }
+    } catch (failure: Exception) { Diagnostics.error(Area.DOWNLOAD, failure); DesktopOfflineState(error = "Offline manifest could not be read. Existing audio was preserved.") }
 
     fun download(track: Track): Unit = synchronized(lock) {
         check(!closed && state.value.error == null) { "Offline storage unavailable" }
@@ -107,11 +111,13 @@ class DesktopOfflineRepository internal constructor(
         check(state.value.entries.size < 20_000 || state.value.entries.any { it.track.id == track.id }) { "Too many downloads" }
         update(DesktopDownload(track, DesktopDownloadStatus.QUEUED))
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            Diagnostics.event(Step.DOWNLOAD)
             try { gate.withPermit { transfer(track) } }
             catch (cancelled: CancellationException) {
                 runCatching { update(DesktopDownload(track, DesktopDownloadStatus.RETRY, message = "Download cancelled. Retry to restart.")) }
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                if (isActive) Diagnostics.error(Area.DOWNLOAD, failure)
                 runCatching { update(DesktopDownload(track, DesktopDownloadStatus.RETRY, message = "Download failed. Check connection, source and free storage, then Retry.")) }
             } finally { calls.remove(track.id)?.cancel(); File(file(track.id).path + ".part").delete() }
         }

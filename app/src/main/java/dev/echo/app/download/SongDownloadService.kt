@@ -1,5 +1,8 @@
 package dev.echo.app.download
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+
 import android.app.*
 import android.content.Context
 import android.content.Intent
@@ -62,7 +65,8 @@ class SongDownloadService : Service() {
                 try { offline.songs.first { songs -> songs.any { it.trackId == id && it.status in setOf("saved", "failed") } } }
                 finally { progress.cancelAndJoin() }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
+            catch (error: Exception) {
+                Diagnostics.error(Area.DOWNLOAD, error)
                 notifications.notify(412, notification("Could not start download. Open Downloads to retry.", null)
                     .setContentTitle("Music download interrupted").setOngoing(false).setAutoCancel(true)
                     .setProgress(0, 0, false).clearActions().build())

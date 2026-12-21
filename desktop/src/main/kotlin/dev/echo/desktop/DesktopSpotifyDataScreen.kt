@@ -1,5 +1,8 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -55,6 +58,7 @@ internal fun DesktopSpotifyDataScreen(
             legacyCopiesRemain = hasLegacyCopies
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
+            Diagnostics.error(Area.LIBRARY, failure)
             archives = emptyList()
             listError = failure.message ?: "Could not list saved Spotify archives"
         } finally { listing = false }
@@ -73,7 +77,7 @@ internal fun DesktopSpotifyDataScreen(
             if (selected == id) data = parsed
         }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { if (selected == id) error = failure.message ?: "Could not read this saved archive" }
+        catch (failure: Exception) { if (selected == id) { Diagnostics.error(Area.LIBRARY, failure); error = failure.message ?: "Could not read this saved archive" } }
         finally { if (selected == id) loading = false }
     }
     val dateFormat = remember { DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm").withZone(ZoneId.systemDefault()) }

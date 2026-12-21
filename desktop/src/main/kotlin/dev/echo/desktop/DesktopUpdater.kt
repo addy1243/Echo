@@ -1,5 +1,9 @@
 package dev.echo.desktop
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import java.io.Closeable
 import java.io.FileOutputStream
 import java.io.IOException
@@ -21,7 +25,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
 
-const val DESKTOP_VERSION = "0.2.12"
+const val DESKTOP_VERSION = "0.2.13"
 const val DESKTOP_UPGRADE_UUID = "a810ba6c-3581-4e29-a09d-f344ca0230ad"
 private const val UPDATE_REPOSITORY = "addy1243/Echo"
 private const val MAX_INSTALLER_BYTES = 512L * 1024 * 1024
@@ -86,6 +90,7 @@ class DesktopUpdater internal constructor(
             val elapsed = now() - settings.optLong("lastCheck")
             if (!manual && settings.has("lastCheck") && elapsed in 0 until TimeUnit.HOURS.toMillis(24)) return@withContext
             require(now() >= settings.optLong("retryAfter")) { "GitHub's request limit was reached. Try again later." }
+            Diagnostics.event(Step.UPDATE)
             mutableState.value = DesktopUpdateState(DesktopUpdatePhase.CHECKING)
             settings.put("lastCheck", now()); writeJson(preferences, settings)
             val release = request("https://api.github.com/repos/$UPDATE_REPOSITORY/releases?per_page=100") { response ->
@@ -103,6 +108,7 @@ class DesktopUpdater internal constructor(
         } catch (cancelled: CancellationException) {
             mutableState.value = DesktopUpdateState(message = "Update check cancelled."); throw cancelled
         } catch (error: Exception) {
+            if (manual && !cancelRequested) Diagnostics.error(Area.UPDATE, error)
             mutableState.value = DesktopUpdateState(if (manual) DesktopUpdatePhase.FAILED else DesktopUpdatePhase.IDLE,
                 message = if (manual) safeUpdateError(error) else null)
         } finally { activeCall = null }
@@ -114,6 +120,7 @@ class DesktopUpdater internal constructor(
         val partial = root.resolve("incoming.msi")
         cancelRequested = false
         try {
+            Diagnostics.event(Step.UPDATE)
             validateDesktopRelease(release)
             require(compareDesktopVersions(release.version, currentVersion) > 0) { "This Windows version is already installed" }
             Files.createDirectories(root)
@@ -153,6 +160,7 @@ class DesktopUpdater internal constructor(
             mutableState.value = DesktopUpdateState(DesktopUpdatePhase.AVAILABLE, release, message = "Update download cancelled.")
             throw cancelled
         } catch (error: Exception) {
+            if (!cancelRequested) Diagnostics.error(Area.UPDATE, error)
             mutableState.value = DesktopUpdateState(if (cancelRequested) DesktopUpdatePhase.AVAILABLE else DesktopUpdatePhase.FAILED,
                 release, totalBytes = release.size, message = if (cancelRequested) "Update download cancelled." else safeUpdateError(error))
         } finally { activeCall = null; Files.deleteIfExists(partial) }
@@ -230,6 +238,9 @@ class DesktopUpdater internal constructor(
                 1618 -> DesktopUpdatePhase.INSTALLATION_FAILED to "Another Windows Installer operation is running (1618). Wait for it to finish, then retry. Log: $log"
                 null -> DesktopUpdatePhase.INSTALLATION_FAILED to "Could not read the Windows Installer result. Review its log before retrying: $log"
                 else -> DesktopUpdatePhase.INSTALLATION_FAILED to "Windows Installer failed with exit code $exitCode. Review its log before retrying: $log"
+            }
+            if (phase == DesktopUpdatePhase.INSTALLATION_FAILED) {
+                Diagnostics.error(Area.UPDATE, error, code = exitCode ?: 0)
             }
             mutableState.value = DesktopUpdateState(phase, release, release.size, release.size, result, savedCopy)
         }

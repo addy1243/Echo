@@ -2,6 +2,10 @@
 
 package dev.echo.app
 
+import dev.echo.core.Area
+import dev.echo.core.Diagnostics
+import dev.echo.core.Step
+
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -189,7 +193,7 @@ fun EchoApp(vm: EchoViewModel, showTutorial: Boolean = true) {
         }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.runAction("File added to library") {
+        if (uri != null) vm.runAction("File added to library", Area.IMPORT) {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             val track = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val metadata = android.media.MediaMetadataRetriever()
@@ -602,6 +606,7 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
 
     fun loadPreview() {
+        Diagnostics.event(Step.IMPORT)
         preview = null; firstPageFlow.value = null; matchingSummary = null; error = null; loading = true; autoUpdate = false
         job = scope.launch {
             try {
@@ -634,7 +639,11 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
                         if (unique > 25) " Only the first 25 songs were searched." else ""
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { firstPageFlow.value = null; error = failure.message ?: "Playlist preview failed. Try a file export." }
+            catch (failure: Exception) {
+                Diagnostics.error(Area.IMPORT, failure)
+                firstPageFlow.value = null
+                error = failure.message ?: "Playlist preview failed. Try a file export."
+            }
             finally { firstPageFlow.value = null; matching = false; loading = false }
         }
     }
@@ -695,7 +704,10 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
                         imported()
                     }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (failure: Exception) { error = (if (archiveSaved) "ZIP saved locally; song import failed. " else "") + (failure.message ?: "Playlist import failed. Try a file export.") }
+                    catch (failure: Exception) {
+                        Diagnostics.error(Area.IMPORT, failure)
+                        error = (if (archiveSaved) "ZIP saved locally; song import failed. " else "") + (failure.message ?: "Playlist import failed. Try a file export.")
+                    }
                     finally { loading = false }
                 }
             }
@@ -816,7 +828,7 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
     val canvasControls = rememberCanvasControls()
     val wallpaper = rememberWallpaperActions { setStandbySettings(standbySettings.withoutWallpaper()) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) vm.runAction("Library exported; keep the backup private") {
+        if (uri != null) vm.runAction("Library exported; keep the backup private", Area.LIBRARY) {
             val json = vm.library.exportBackup()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 (context.contentResolver.openOutputStream(uri) ?: error("Cannot open backup destination")).bufferedWriter().use { it.write(json) }
@@ -824,7 +836,7 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
         }
     }
     val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.runAction("Library backup merged") {
+        if (uri != null) vm.runAction("Library backup merged", Area.IMPORT) {
             val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 (context.contentResolver.openInputStream(uri) ?: error("Cannot open backup")).bufferedReader().use { reader ->
                     val text = StringBuilder(); val buffer = CharArray(8192)
@@ -937,6 +949,30 @@ private data class PublicPlaylistPreview(val playlists: List<dev.echo.data.spoti
         item { SettingsSectionHeader("About", "Version, updates and licenses", "about" in expanded) { toggle("about") } }
         if ("about" in expanded) {
         item { Text("Echo Music ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyLarge) }
+        if (Diagnostics.available) item {
+            var enabled by remember { mutableStateOf(Diagnostics.enabled) }
+            var cleanupPending by remember { mutableStateOf(Diagnostics.cleanupPending) }
+            var failed by remember { mutableStateOf(false) }
+            Column {
+                Text("If you turn this on, Echo automatically sends error and crash reports to a relay that groups them into public GitHub Issues. " +
+                    "Reports include error codes, exception types, app stack locations, app version, Android API level and recent technical events " +
+                    "such as network and playback changes. They also include recognized manufacturer and model, a RAM range, and whether Echo is exempt from battery optimization. " +
+                    "These details together could make a rare device recognizable. Reports exclude device IDs, account details, songs and error messages. " +
+                    "Cloudflare sees your IP in transit. Turning this off stops reporting and clears queued reports. Reports already sent may remain public.",
+                    style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth().testTag("public-diagnostics").toggleable(enabled, role = Role.Switch) { requested ->
+                    enabled = Diagnostics.setEnabled(requested)
+                    cleanupPending = Diagnostics.cleanupPending
+                    failed = enabled != requested
+                    vm.offline.refreshNetworkDiagnostics()
+                }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Share public error reports", Modifier.weight(1f))
+                    Switch(checked = enabled, onCheckedChange = null)
+                }
+                if (failed) Text("Could not save this choice. Try again.", color = MaterialTheme.colorScheme.error)
+                if (cleanupPending) Text("Reporting is off. Some local reports could not be deleted. Echo will retry at startup.", color = MaterialTheme.colorScheme.error)
+            }
+        }
         item { OutlinedButton(onClick = openLicenses) { Text("Licenses & source") } }
         item { OutlinedButton(enabled = updateStatus !is UpdateStatus.Checking && updateStatus !is UpdateStatus.Downloading, onClick = vm::checkUpdates) { Text(if (updateStatus is UpdateStatus.Checking) "Checking for updates…" else "Check for updates") } }
         if (updateStatus is UpdateStatus.Downloading) item {
