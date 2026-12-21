@@ -55,8 +55,12 @@ jobs:
           APK="app/build/outputs/apk/release/app-release.apk"
           BUILD_TOOLS=$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n1)
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/apksigner.txt
-          grep -q "Signer #1 certificate SHA-256 digest: 1084edce9f2ec86c982f256d651ad4ba305f22f0ad498a7b3eb6b5ce7b453aae" /tmp/apksigner.txt
-          BADGING=$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2" dump badging "$APK" | head -n 1)
+          grep -Fxq 'Number of signers: 1' /tmp/apksigner.txt
+          # Build Tools report the same signing certificate under either label.
+          CERT=$(grep 'certificate SHA-256 digest:' /tmp/apksigner.txt)
+          grep -Exq '(Signer #1|V2 Signer:) certificate SHA-256 digest: 1084edce9f2ec86c982f256d651ad4ba305f22f0ad498a7b3eb6b5ce7b453aae' <<< "$CERT"
+          test "$(wc -l <<< "$CERT")" -eq 1
+          BADGING=$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2" dump badging "$APK" | sed -n '1p')
           echo "$BADGING"
           echo "$BADGING" | grep -q "name='dev.echo.music.v2'"
           VERSION_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
