@@ -1,0 +1,21 @@
+name: Verify published Windows 0.2.13 from 0.2.12
+on:
+  push:
+    branches: [verify/windows-0.2.13]
+permissions:
+  contents: read
+jobs:
+  updater:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9ab2376030106933f91ee38d5cb1f53ca77549e7
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21.0.12.1+1'
+      - run: ./scripts/provision_desktop_oauth.ps1 -Mode Provision
+      - run: .\gradlew.bat :desktop:publishedWindowsUpdateCheck "-PechoPublishedWindowsBaseline=0.2.12" --no-daemon
