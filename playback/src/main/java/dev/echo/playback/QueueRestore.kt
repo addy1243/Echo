@@ -16,7 +16,7 @@ internal fun restoreQueue(ids: List<String>, index: Int, positionMs: Long, avail
     val selected = index.coerceIn(ids.indices)
     val newIndex = remaining.indexOfFirst { it.index >= selected }.let { if (it < 0) remaining.lastIndex else it }
     return RestoredQueue(remaining.map { it.value }, newIndex,
-        if (remaining[newIndex].index == selected) positionMs.coerceAtLeast(0) else 0, remaining.map { it.index })
+        if (remaining[newIndex].index == index) positionMs.coerceAtLeast(0) else 0, remaining.map { it.index })
 }
 
 internal fun restoredShuffleOrder(saved: List<Int>, originalIndices: List<Int>): List<Int> {
