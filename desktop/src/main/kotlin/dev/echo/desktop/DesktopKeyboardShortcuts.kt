@@ -14,6 +14,6 @@ internal fun desktopShortcutAction(key: Key, ctrl: Boolean, shift: Boolean, alt:
     ctrl && key == Key.DirectionLeft -> DesktopShortcutAction.PREVIOUS
     ctrl && key == Key.DirectionUp -> DesktopShortcutAction.VOLUME_UP
     ctrl && key == Key.DirectionDown -> DesktopShortcutAction.VOLUME_DOWN
-    ctrl && key == Key.M -> DesktopShortcutAction.MUTE
+    ctrl && !alt && key == Key.M -> DesktopShortcutAction.MUTE
     else -> null
 }
