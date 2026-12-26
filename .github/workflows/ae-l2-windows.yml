@@ -1,0 +1,46 @@
+name: Echo L2 Windows recovery controls
+on:
+  push:
+    branches: [maintenance/l2-windows-controls-b0402129216e]
+permissions: {}
+jobs:
+  desktop:
+    if: github.event.repository.private == false && github.repository == 'addy1243/Echo'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Verify public revision b0402129216e6e95dff0d27b141ba29628db6735
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git b0402129216e6e95dff0d27b141ba29628db6735
+          if ($LASTEXITCODE -ne 0) { throw "Fetch failed" }
+          git checkout --quiet --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne 'b0402129216e6e95dff0d27b141ba29628db6735') { throw "Unexpected revision" }
+      - name: Run desktop tests on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          if (-not (Test-Path "$env:JAVA_HOME/bin/java.exe")) { throw "Java 21 required" }
+          .\gradlew.bat :desktop:test --no-daemon --console=plain
+          if ($LASTEXITCODE -ne 0) { throw "Desktop tests failed" }
+          $reports = @(Get-ChildItem desktop/build/test-results/test/TEST-*.xml)
+          if (!$reports.Count) { throw "Missing test evidence" }
+
+          $cases = @()
+          foreach ($file in $reports) {
+            $r = [xml](Get-Content -Raw $file.FullName)
+            foreach ($case in $r.testsuite.testcase) {
+              if (!$case.SelectSingleNode('skipped|failure|error')) { $cases += "$($case.classname).$($case.name)" }
+            }
+          }
+          foreach ($name in @(
+            "dev.echo.desktop.DesktopDiscoveryTest.emptyLibraryNeverFabricatesPersonalSeedsAndCancellationStopsSearches",
+            "dev.echo.desktop.StageConnectedPlaybackTest.moveRetainsHostQueueAndRestoreReturnsItPaused",
+            "dev.echo.desktop.StageConnectedPlaybackTest.togetherUsesOneTimelineKeepsPeersIndependentAndRestoresPausedQueues"
+          )) {
+            if ($cases -cnotcontains $name) { throw "Missing recovery control $name" }
+          }
+          "Passed all three recovery controls on b0402129216e6e95dff0d27b141ba29628db6735" >> $env:GITHUB_STEP_SUMMARY
