@@ -1099,27 +1099,8 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
             }
         }
     }
-    fun handleShortcut(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
-        if (event.key == Key.Spacebar && event.type == KeyEventType.KeyUp) {
-            spaceShortcutRepeatGuard.release()
-            return false
-        }
-        if (event.type != KeyEventType.KeyDown) return false
-        if (event.key == Key.Spacebar && !spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused)) return false
-        val action = desktopShortcutAction(event.key, event.isCtrlPressed, event.isShiftPressed, event.isAltPressed)
-        if (action == DesktopShortcutAction.TOGGLE_PLAYBACK && !spaceShortcutRepeatGuard.press()) return true
-        return when (action) {
-            DesktopShortcutAction.TOGGLE_PLAYBACK -> { toggleFocusedPlayback(); true }
-            DesktopShortcutAction.PREVIOUS -> { previousFocusedPlayback(); true }
-            DesktopShortcutAction.NEXT -> { nextFocusedPlayback(); true }
-            DesktopShortcutAction.SEEK_BACK -> { seekFocusedPlayback((presentedPosition - 10_000).coerceAtLeast(0)); true }
-            DesktopShortcutAction.SEEK_FORWARD -> { seekFocusedPlayback((presentedPosition + 10_000).coerceAtMost(presentedDuration)); true }
-            DesktopShortcutAction.VOLUME_UP -> { player.setVolume((playback.volume + .05f).coerceAtMost(1f)); true }
-            DesktopShortcutAction.VOLUME_DOWN -> { player.setVolume((playback.volume - .05f).coerceAtLeast(0f)); true }
-            DesktopShortcutAction.MUTE -> { player.setVolume(if (playback.volume > 0f) 0f else .7f); true }
-            null -> false
-        }
-    }
+    fun handleShortcut(event: androidx.compose.ui.input.key.KeyEvent): Boolean =
+        desktopShortcutBubble(event, spaceShortcutRepeatGuard, spaceShortcutInputMode, textInputFocused, { toggleFocusedPlayback() }, { previousFocusedPlayback() }, { nextFocusedPlayback() }, { presentedPosition }, { presentedDuration }, { seekFocusedPlayback(it) }, { playback.volume }, { player.setVolume(it) })
     val dockFooter: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier) {
             if (selectedRemoteId == null && playback.error != null) Text(playback.error.orEmpty(), color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.sp,
@@ -1185,20 +1166,7 @@ private fun DesktopApp(store: DesktopLibrary, provider: YouTubeProvider, player:
 
     Surface(Modifier.fillMaxSize().onPointerEvent(PointerEventType.Press) { spaceShortcutInputMode.pointerInput() }, color = Canvas) {
         Box(Modifier.fillMaxSize().onKeyEvent(::handleShortcut).onPreviewKeyEvent {
-            if (dockQueueOpen && it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
-                queueOpen = false
-                true
-            } else if (it.key == Key.Spacebar && it.type == KeyEventType.KeyUp &&
-                spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused)) {
-                spaceShortcutRepeatGuard.release()
-            } else if (it.key == Key.Spacebar && it.type == KeyEventType.KeyDown &&
-                spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused) && !it.isCtrlPressed && !it.isAltPressed) {
-                if (spaceShortcutRepeatGuard.press()) toggleFocusedPlayback()
-                true
-            } else if (it.type == KeyEventType.KeyDown) {
-                spaceShortcutInputMode.keyboardInput()
-                false
-            } else false
+            desktopShortcutPreview(it, dockQueueOpen, textInputFocused, spaceShortcutInputMode, spaceShortcutRepeatGuard, { queueOpen = false }, { toggleFocusedPlayback() })
         }) {
         Box(Modifier.fillMaxSize().semantics { if (fullPlayerOnScreen) hideFromAccessibility() }) {
         Column {
@@ -2865,4 +2833,41 @@ internal fun writeDesktopBackup(file: File, json: String) {
             java.nio.file.Files.move(temporary, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }
     } finally { java.nio.file.Files.deleteIfExists(temporary) }
+}
+
+internal fun desktopShortcutBubble(event: androidx.compose.ui.input.key.KeyEvent, spaceShortcutRepeatGuard: SpaceShortcutRepeatGuard, spaceShortcutInputMode: SpaceShortcutInputMode, textInputFocused: Boolean, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit, position: () -> Long, duration: () -> Long, seek: (Long) -> Unit, volume: () -> Float, setVolume: (Float) -> Unit): Boolean {
+    if (event.key == Key.Spacebar && event.type == KeyEventType.KeyUp) {
+        spaceShortcutRepeatGuard.release()
+        return false
+    }
+    if (event.type != KeyEventType.KeyDown) return false
+    if (event.key == Key.Spacebar && !spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused)) return false
+    val action = desktopShortcutAction(event.key, event.isCtrlPressed, event.isShiftPressed, event.isAltPressed)
+    if (action == DesktopShortcutAction.TOGGLE_PLAYBACK && !spaceShortcutRepeatGuard.press()) return true
+    return when (action) {
+        DesktopShortcutAction.TOGGLE_PLAYBACK -> { toggle(); true }
+        DesktopShortcutAction.PREVIOUS -> { previous(); true }
+        DesktopShortcutAction.NEXT -> { next(); true }
+        DesktopShortcutAction.SEEK_BACK -> { seek((position() - 10_000).coerceAtLeast(0)); true }
+        DesktopShortcutAction.SEEK_FORWARD -> { seek((position() + 10_000).coerceAtMost(duration())); true }
+        DesktopShortcutAction.VOLUME_UP -> { setVolume((volume() + .05f).coerceAtMost(1f)); true }
+        DesktopShortcutAction.VOLUME_DOWN -> { setVolume((volume() - .05f).coerceAtLeast(0f)); true }
+        DesktopShortcutAction.MUTE -> { setVolume(if (volume() > 0f) 0f else .7f); true }
+        null -> false
+    }
+}
+
+internal fun desktopShortcutPreview(event: androidx.compose.ui.input.key.KeyEvent, dockQueueOpen: Boolean, textInputFocused: Boolean, spaceShortcutInputMode: SpaceShortcutInputMode, spaceShortcutRepeatGuard: SpaceShortcutRepeatGuard, closeQueue: () -> Unit, togglePlayback: () -> Unit): Boolean {
+    return if (dockQueueOpen && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+        closeQueue()
+        true
+    } else if (event.key == Key.Spacebar && event.type == KeyEventType.KeyUp && spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused)) {
+        spaceShortcutRepeatGuard.release()
+    } else if (event.key == Key.Spacebar && event.type == KeyEventType.KeyDown && spaceShortcutInputMode.shouldHandlePlaybackShortcut(textInputFocused) && !event.isCtrlPressed && !event.isAltPressed) {
+        if (spaceShortcutRepeatGuard.press()) togglePlayback()
+        true
+    } else if (event.type == KeyEventType.KeyDown) {
+        spaceShortcutInputMode.keyboardInput()
+        false
+    } else false
 }
