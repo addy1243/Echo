@@ -1,0 +1,47 @@
+name: Echo L2 Windows JVM tests
+on:
+  push:
+    branches: [maintenance/l2-windows-review-c02f9eabd28f9425]
+permissions: {}
+jobs:
+  desktop:
+    if: github.event.repository.private == false && github.repository == 'addy1243/Echo'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Verify public revision c02f9eabd28f9425bf8c61cfffe5c916c1b1e6db
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git c02f9eabd28f9425bf8c61cfffe5c916c1b1e6db
+          if ($LASTEXITCODE -ne 0) { throw "Fetch failed" }
+          git checkout --quiet --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne 'c02f9eabd28f9425bf8c61cfffe5c916c1b1e6db') { throw "Unexpected revision" }
+      - name: Run desktop tests on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          if (-not (Test-Path "$env:JAVA_HOME/bin/java.exe")) { throw "Java 21 required" }
+          .\gradlew.bat :desktop:test --no-daemon --console=plain
+          if ($LASTEXITCODE -ne 0) { throw "Desktop tests failed" }
+          $reports = @(Get-ChildItem desktop/build/test-results/test/TEST-*.xml)
+          if (!$reports.Count) { throw "Missing test evidence" }
+          $archive = [xml](Get-Content -Raw desktop/build/test-results/test/TEST-dev.echo.desktop.DesktopSpotifyArchiveTest.xml)
+          if ($archive.testsuite.tests -lt 3 -or [int]$archive.testsuite.skipped -ne 0) { throw "DPAPI coverage missing" }
+
+          [string[]]$cases = @(
+            foreach ($file in $reports) {
+              $r = [xml](Get-Content -Raw $file.FullName)
+              foreach ($case in $r.testsuite.testcase) {
+                if ($case.SelectSingleNode('skipped|failure|error')) { throw "Incomplete case" }
+                "$($case.classname).$($case.name)"
+              }
+            }
+          )
+          [Array]::Sort($cases, [StringComparer]::Ordinal)
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($cases -join [char]10))
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+          if ($hash -ne 'ad77f50596048f5d84a674814081df22ba542acd6dbce007caf830ef36af60c9') { throw "Unexpected test inventory" }
+          "Windows passed $($cases.Count) cases on c02f9eabd28f9425bf8c61cfffe5c916c1b1e6db" >> $env:GITHUB_STEP_SUMMARY
