@@ -9,15 +9,15 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
-      - name: Verify public revision dcdb69a044a1ba6092614b107820264196f11b6e
+      - name: Verify public revision 015d90161159bd91d457be99a5813b5b2e516e7a
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           git init --quiet .
-          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git dcdb69a044a1ba6092614b107820264196f11b6e
+          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git 015d90161159bd91d457be99a5813b5b2e516e7a
           if ($LASTEXITCODE -ne 0) { throw "Fetch failed" }
           git checkout --quiet --detach FETCH_HEAD
-          if ((git rev-parse HEAD) -ne 'dcdb69a044a1ba6092614b107820264196f11b6e') { throw "Unexpected revision" }
+          if ((git rev-parse HEAD) -ne '015d90161159bd91d457be99a5813b5b2e516e7a') { throw "Unexpected revision" }
       - name: Run desktop tests on Windows
         shell: pwsh
         run: |
@@ -35,4 +35,4 @@ jobs:
             $r = [xml](Get-Content -Raw $file.FullName)
             $passed += [int]$r.testsuite.tests - [int]$r.testsuite.skipped
           }
-          "Windows desktop tests passed on dcdb69a044a1ba6092614b107820264196f11b6e ($passed tests, including archive migration)." >> $env:GITHUB_STEP_SUMMARY
+          "Windows desktop tests passed on 015d90161159bd91d457be99a5813b5b2e516e7a ($passed tests, including archive migration)." >> $env:GITHUB_STEP_SUMMARY
