@@ -9,7 +9,7 @@ internal const val CACHE_BUDGET = 256L * 1024 * 1024
 internal const val FREE_SPACE_RESERVE = 100L * 1024 * 1024
 
 fun downloadPercent(receivedBytes: Long, totalBytes: Long?): Int? = totalBytes?.takeIf { it > 0 }?.let {
-    if (receivedBytes <= 0) 0 else if (receivedBytes >= it) 100 else (1..99).lastOrNull { p -> receivedBytes >= it / 100 * p + (it % 100 * p + 99) / 100 } ?: 0
+    (0..100).last { p -> receivedBytes.coerceAtLeast(0) >= (it / 100) * p + ((it % 100) * p + 99) / 100 }
 }
 
 internal fun offlineFileName(id: String): String = MessageDigest.getInstance("SHA-256")
