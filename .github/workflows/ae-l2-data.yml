@@ -1,0 +1,120 @@
+name: Echo L2 isolated data tests
+on:
+  push:
+    branches: [maintenance/l2-data-015d90161159]
+permissions: {}
+jobs:
+  baseline:
+    name: Data b0402129216e6e95dff0d27b141ba29628db6735
+    if: github.event.repository.private == false && github.repository == 'addy1243/Echo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Verify public revision b0402129216e6e95dff0d27b141ba29628db6735
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git b0402129216e6e95dff0d27b141ba29628db6735
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = b0402129216e6e95dff0d27b141ba29628db6735
+      - name: Prepare unchanged data test classpath
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          cat > "$RUNNER_TEMP/inputs.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              def data = gradle.rootProject.project(':data')
+              def test = data.tasks.getByName('testDebugUnitTest')
+              data.tasks.register('prepareTestInputs') {
+                  dependsOn test.taskDependencies.getDependencies(test)
+                  doLast { test.classpath.files.each { f -> f.exists() } }
+              }
+          }
+          GRADLE
+          bash gradlew --no-daemon --max-workers=2 --console=plain --init-script "$RUNNER_TEMP/inputs.gradle" :data:prepareTestInputs
+      - name: Run original offline data suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo /usr/bin/unshare --net /bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs /usr/bin/env -i \
+              HOME="$3" JAVA_HOME="$4" ANDROID_HOME="$5" PATH="$4/bin:/usr/bin:/bin" LANG=C.UTF-8 \
+              /bin/bash gradlew --offline --no-daemon --max-workers=2 --console=plain :data:testDebugUnitTest
+          ' isolate "$(id -u)" "$(id -g)" "$HOME" "$JAVA_HOME_21_X64" "$ANDROID_HOME"
+      - name: Verify 125 test results ebe26eca0cdb2f7d92e733bb08fc63e2d66aba2105bbfbc3bc9676607726d986
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, pathlib, xml.etree.ElementTree as et
+          cases=[]
+          for path in pathlib.Path("data/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              for case in et.parse(path).iter("testcase"):
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      raise SystemExit("unexpected failure")
+                  if case.find("skipped") is None:
+                      cases.append(case.get("classname")+"."+case.get("name"))
+          if len(cases)!=125 or hashlib.sha256("\n".join(sorted(cases)).encode()).hexdigest()!="ebe26eca0cdb2f7d92e733bb08fc63e2d66aba2105bbfbc3bc9676607726d986":
+              raise SystemExit("different test inventory")
+          print("All 125 expected tests passed on b0402129216e6e95dff0d27b141ba29628db6735")
+          PY
+  candidate:
+    name: Data 015d90161159bd91d457be99a5813b5b2e516e7a
+    if: github.event.repository.private == false && github.repository == 'addy1243/Echo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Verify public revision 015d90161159bd91d457be99a5813b5b2e516e7a
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git 015d90161159bd91d457be99a5813b5b2e516e7a
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 015d90161159bd91d457be99a5813b5b2e516e7a
+      - name: Prepare unchanged data test classpath
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          cat > "$RUNNER_TEMP/inputs.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              def data = gradle.rootProject.project(':data')
+              def test = data.tasks.getByName('testDebugUnitTest')
+              data.tasks.register('prepareTestInputs') {
+                  dependsOn test.taskDependencies.getDependencies(test)
+                  doLast { test.classpath.files.each { f -> f.exists() } }
+              }
+          }
+          GRADLE
+          bash gradlew --no-daemon --max-workers=2 --console=plain --init-script "$RUNNER_TEMP/inputs.gradle" :data:prepareTestInputs
+      - name: Run original offline data suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo /usr/bin/unshare --net /bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs /usr/bin/env -i \
+              HOME="$3" JAVA_HOME="$4" ANDROID_HOME="$5" PATH="$4/bin:/usr/bin:/bin" LANG=C.UTF-8 \
+              /bin/bash gradlew --offline --no-daemon --max-workers=2 --console=plain :data:testDebugUnitTest
+          ' isolate "$(id -u)" "$(id -g)" "$HOME" "$JAVA_HOME_21_X64" "$ANDROID_HOME"
+      - name: Verify 126 test results e8a5b1be2b0ae3a4c184d785e154e8b6e4eaadf648d13573905d4c7cc9bbb58e
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, pathlib, xml.etree.ElementTree as et
+          cases=[]
+          for path in pathlib.Path("data/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              for case in et.parse(path).iter("testcase"):
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      raise SystemExit("unexpected failure")
+                  if case.find("skipped") is None:
+                      cases.append(case.get("classname")+"."+case.get("name"))
+          if len(cases)!=126 or hashlib.sha256("\n".join(sorted(cases)).encode()).hexdigest()!="e8a5b1be2b0ae3a4c184d785e154e8b6e4eaadf648d13573905d4c7cc9bbb58e":
+              raise SystemExit("different test inventory")
+          print("All 126 expected tests passed on 015d90161159bd91d457be99a5813b5b2e516e7a")
+          PY
