@@ -1,0 +1,85 @@
+name: Echo L2 Windows JVM tests
+on:
+  push:
+    branches: [maintenance/l2-windows-parity-c02f9eabd28f9425]
+permissions: {}
+jobs:
+  desktop:
+    if: github.event.repository.private == false && github.repository == 'addy1243/Echo'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Verify public revision c02f9eabd28f9425bf8c61cfffe5c916c1b1e6db
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git c02f9eabd28f9425bf8c61cfffe5c916c1b1e6db
+          if ($LASTEXITCODE -ne 0) { throw "Fetch failed" }
+          git checkout --quiet --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne 'c02f9eabd28f9425bf8c61cfffe5c916c1b1e6db') { throw "Unexpected revision" }
+      - name: Run desktop tests on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 'echo-base'
+          New-Item -ItemType Directory $folder | Out-Null
+          Push-Location $folder
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git b0402129216e6e95dff0d27b141ba29628db6735
+          if ($LASTEXITCODE -ne 0) { throw "Fetch failed" }
+          git checkout --quiet --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne 'b0402129216e6e95dff0d27b141ba29628db6735') { throw "Unexpected revision" }
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          if (-not (Test-Path "$env:JAVA_HOME/bin/java.exe")) { throw "Java 21 required" }
+          .\gradlew.bat :desktop:test --no-daemon --console=plain
+          if ($LASTEXITCODE -ne 0) { throw "Desktop tests failed" }
+          $reports = @(Get-ChildItem desktop/build/test-results/test/TEST-*.xml)
+          if (!$reports.Count) { throw "Missing test evidence" }
+          $archive = [xml](Get-Content -Raw desktop/build/test-results/test/TEST-dev.echo.desktop.DesktopSpotifyArchiveTest.xml)
+          if ($archive.testsuite.tests -lt 3 -or [int]$archive.testsuite.skipped -ne 0) { throw "DPAPI coverage missing" }
+
+          $passed = @()
+          $skipped = @()
+          foreach ($file in $reports) {
+            $r = [xml](Get-Content -Raw $file.FullName)
+            foreach ($case in $r.testsuite.testcase) {
+              $id = "$($case.classname).$($case.name)"
+              if ($case.SelectSingleNode('failure|error')) { throw "Failed case $id" }
+              if ($case.SelectSingleNode('skipped')) { $skipped += $id } else { $passed += $id }
+            }
+          }
+          if ($skipped.Count -ne 1 -or $skipped[0] -cne 'dev.echo.desktop.DesktopGoogleAccountTest.provisionedProfileCanSaveAndReloadItsClientIdentity') { throw "Unexpected skips $skipped" }
+          [string[]]$sorted = $passed
+          [Array]::Sort($sorted, [StringComparer]::Ordinal)
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($sorted -join [char]10))
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+          if ($hash -ne '06069773a179a0b00548936eb0b8220798dec3661b543e9814353d6b668f4532') { throw "Unexpected inventory $hash with $($passed.Count) cases" }
+          "b0402129216e6e95dff0d27b141ba29628db6735 passed $($passed.Count) cases. Configuration unavailable for $skipped." >> $env:GITHUB_STEP_SUMMARY
+          Pop-Location
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          if (-not (Test-Path "$env:JAVA_HOME/bin/java.exe")) { throw "Java 21 required" }
+          .\gradlew.bat :desktop:test --no-daemon --console=plain
+          if ($LASTEXITCODE -ne 0) { throw "Desktop tests failed" }
+          $reports = @(Get-ChildItem desktop/build/test-results/test/TEST-*.xml)
+          if (!$reports.Count) { throw "Missing test evidence" }
+          $archive = [xml](Get-Content -Raw desktop/build/test-results/test/TEST-dev.echo.desktop.DesktopSpotifyArchiveTest.xml)
+          if ($archive.testsuite.tests -lt 3 -or [int]$archive.testsuite.skipped -ne 0) { throw "DPAPI coverage missing" }
+
+          $passed = @()
+          $skipped = @()
+          foreach ($file in $reports) {
+            $r = [xml](Get-Content -Raw $file.FullName)
+            foreach ($case in $r.testsuite.testcase) {
+              $id = "$($case.classname).$($case.name)"
+              if ($case.SelectSingleNode('failure|error')) { throw "Failed case $id" }
+              if ($case.SelectSingleNode('skipped')) { $skipped += $id } else { $passed += $id }
+            }
+          }
+          if ($skipped.Count -ne 1 -or $skipped[0] -cne 'dev.echo.desktop.DesktopGoogleAccountTest.provisionedProfileCanSaveAndReloadItsClientIdentity') { throw "Unexpected skips $skipped" }
+          [string[]]$sorted = $passed
+          [Array]::Sort($sorted, [StringComparer]::Ordinal)
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($sorted -join [char]10))
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+          if ($hash -ne '48e057563e091d73274ac3a917b9d09022f5e796d24188a0ee4757c053311dca') { throw "Unexpected inventory $hash with $($passed.Count) cases" }
+          "c02f9eabd28f9425bf8c61cfffe5c916c1b1e6db passed $($passed.Count) cases. Configuration unavailable for $skipped." >> $env:GITHUB_STEP_SUMMARY
