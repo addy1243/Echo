@@ -1,0 +1,38 @@
+name: Echo L2 Windows JVM tests
+on:
+  push:
+    branches: [maintenance/l2-windows-b0402129216e]
+permissions: {}
+jobs:
+  desktop:
+    if: github.event.repository.private == false && github.repository == 'addy1243/Echo'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Verify public revision b0402129216e6e95dff0d27b141ba29628db6735
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags https://github.com/addy1243/Echo.git b0402129216e6e95dff0d27b141ba29628db6735
+          if ($LASTEXITCODE -ne 0) { throw "Fetch failed" }
+          git checkout --quiet --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne 'b0402129216e6e95dff0d27b141ba29628db6735') { throw "Unexpected revision" }
+      - name: Run desktop tests on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          if (-not (Test-Path "$env:JAVA_HOME/bin/java.exe")) { throw "Java 21 required" }
+          .\gradlew.bat :desktop:test --no-daemon --console=plain
+          if ($LASTEXITCODE -ne 0) { throw "Desktop tests failed" }
+          $reports = @(Get-ChildItem desktop/build/test-results/test/TEST-*.xml)
+          if (!$reports.Count) { throw "Missing test evidence" }
+          $archive = [xml](Get-Content -Raw desktop/build/test-results/test/TEST-dev.echo.desktop.DesktopSpotifyArchiveTest.xml)
+          if ($archive.testsuite.tests -lt 3 -or [int]$archive.testsuite.skipped -ne 0) { throw "DPAPI coverage missing" }
+          $passed = 0
+          foreach ($file in $reports) {
+            $r = [xml](Get-Content -Raw $file.FullName)
+            $passed += [int]$r.testsuite.tests - [int]$r.testsuite.skipped
+          }
+          "Windows desktop tests passed on b0402129216e6e95dff0d27b141ba29628db6735 ($passed tests, including archive migration)." >> $env:GITHUB_STEP_SUMMARY
