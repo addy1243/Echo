@@ -42,6 +42,10 @@ jobs:
             if ($result) { Get-Content $result.FullName }
             exit 1
           }
+      - name: Resolve desktop package identity
+        id: package
+        shell: pwsh
+        run: ./scripts/windows_package_metadata.ps1
       - name: Build candidate MSI
         shell: pwsh
         run: |
@@ -52,21 +56,22 @@ jobs:
         run: |
           .\gradlew.bat :desktop:msiCheck --no-daemon
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $image = 'desktop/build/compose/binaries/main/app/EchoMusic'
+          $image = '${{ steps.package.outputs.image_path }}'
+          ./scripts/windows_package_metadata.ps1 -VerifyImage
           ./scripts/provision_desktop_oauth.ps1 -Mode VerifyImage -ImagePath $image
           $dll = @(Get-ChildItem -Path $image -Filter libvlc.dll -File -Recurse)
           $core = @(Get-ChildItem -Path $image -Filter libvlccore.dll -File -Recurse)
           if ($dll.Count -ne 1 -or $core.Count -ne 1) { throw 'Application image is missing its private VLC DLLs.' }
           $plugins = @(Get-ChildItem -Path $image -Directory -Filter plugins -Recurse | Where-Object { $_.Parent.FullName -eq $dll[0].Directory.FullName })
           if ($dll.Count -ne 1 -or $core.Count -ne 1 -or $plugins.Count -ne 1) { throw 'Application image is missing its private VLC runtime.' }
-          $msi = Get-Item 'desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi'
+          $msi = Get-Item -LiteralPath '${{ steps.package.outputs.msi_path }}'
           (Get-FileHash $msi.FullName -Algorithm SHA256).Hash | Set-Content -Path 'desktop/build/compose/binaries/main/msi/SHA256.txt' -Encoding ascii
       - name: Upload unpublished candidate
         uses: actions/upload-artifact@v4
         with:
           name: Echo-Windows-VLC-candidate
           path: |
-            desktop/build/compose/binaries/main/msi/EchoMusic-0.2.11.msi
+            ${{ steps.package.outputs.msi_path }}
             desktop/build/compose/binaries/main/msi/SHA256.txt
           if-no-files-found: error
           retention-days: 7

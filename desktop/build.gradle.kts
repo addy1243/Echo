@@ -138,6 +138,10 @@ val stageInstaller = providers.gradleProperty("echoStageInstaller").orNull?.let 
     it == "true"
 } ?: false
 
+val desktopVersion = providers.fileContents(layout.projectDirectory.file("src/main/resources/echo-desktop-version.txt"))
+    .asText.get().trim()
+val desktopPackageName = if (stageInstaller) "EchoMusicStageLive" else "EchoMusic"
+
 compose.desktop {
     application {
         mainClass = if (stageInstaller) "dev.echo.desktop.StageInstaller" else "dev.echo.desktop.MainKt"
@@ -146,8 +150,8 @@ compose.desktop {
         nativeDistributions {
             appResourcesRootDir.set(vlcResources)
             targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
-            packageName = if (stageInstaller) "EchoMusicStageLive" else "EchoMusic"
-            packageVersion = "0.2.12"
+            packageName = desktopPackageName
+            packageVersion = desktopVersion
             windows {
                 iconFile.set(project.file("resources/echo.ico"))
                 installationPath = if (stageInstaller) "EchoMusicStageLiveDesktop" else "EchoMusicDesktop"
@@ -240,8 +244,8 @@ tasks.register<JavaExec>("msiCheck") {
     dependsOn(tasks.testClasses)
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("dev.echo.desktop.DesktopMsiCheckKt")
-    args(providers.gradleProperty("echoMsiPath").getOrElse(layout.buildDirectory.file("compose/binaries/main/msi/EchoMusic-0.2.12.msi").get().asFile.absolutePath),
-        providers.gradleProperty("echoMsiVersion").getOrElse("0.2.12"))
+    args(providers.gradleProperty("echoMsiPath").getOrElse(layout.buildDirectory.file("compose/binaries/main/msi/EchoMusic-$desktopVersion.msi").get().asFile.absolutePath),
+        providers.gradleProperty("echoMsiVersion").getOrElse(desktopVersion))
 }
 
 tasks.register<JavaExec>("publishedWindowsUpdateCheck") {
